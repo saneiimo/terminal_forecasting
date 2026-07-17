@@ -9,9 +9,13 @@ from ..config import (
     ACTUAL_VOLUME_COLUMN,
     DATE_COLUMN,
     DEFAULT_VALIDATION_WEEKS,
+    FORECAST_END,
+    FORECAST_START,
     FORECAST_VOLUME_COLUMN,
     IS_MISSING_COLUMN,
     LOCATION_COLUMN,
+    TEST_END,
+    TEST_START,
 )
 from .imputation import impute_same_weekday_last_week
 from .metrics import evaluate
@@ -33,6 +37,9 @@ class PipelineResult:
         test_metrics: Metrics on the final test window.
         validation_folds: The validation ``DataSplit`` objects.
         test_split: The final test ``DataSplit``.
+        future_forecast: Forecasts for ``[forecast_start, forecast_end]``, a
+            horizon with no observed data. Columns are ``date``, ``location``,
+            and ``forecast_volume``.
     """
 
     data: pd.DataFrame
@@ -41,6 +48,7 @@ class PipelineResult:
     test_metrics: dict[str, float]
     validation_folds: list[DataSplit] = field(default_factory=list)
     test_split: DataSplit | None = None
+    future_forecast: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def run_forecasting_pipeline(
@@ -52,8 +60,12 @@ def run_forecasting_pipeline(
     step_weeks: int = 1,
     n_splits: int = 3,
     drop_weekends: bool = False,
+    test_start: str = TEST_START,
+    test_end: str = TEST_END,
+    forecast_start: str = FORECAST_START,
+    forecast_end: str = FORECAST_END,
 ) -> PipelineResult:
-    """Run rolling-origin validation and a final test forecast.
+    """Run rolling-origin validation, a final test forecast, and a future forecast.
 
     Steps: keep only ``terminals`` and sort by date, optionally drop weekend
     rows, impute missing volumes from the same weekday last week, build rolling
@@ -62,7 +74,9 @@ def run_forecasting_pipeline(
     evaluation window. Metrics pool all selected terminals and exclude
     originally-missing days (``is_missing == 1``) so scoring reflects genuinely
     observed volume only. Forecasts for the last validation fold and the test
-    window are written to ``forecast_volume``.
+    window are written to ``forecast_volume``. Finally, the model is refit on
+    all available history and used to forecast ``[forecast_start,
+    forecast_end]`` -- a horizon with no observed data at all.
 
     Args:
         dataframe: Calendar-complete data with date, location, actual, and
@@ -75,13 +89,23 @@ def run_forecasting_pipeline(
         step_weeks: Week shift between consecutive folds.
         n_splits: Number of validation folds.
         drop_weekends: If True, remove Saturday and Sunday rows before modeling.
+        test_start: First date of the final test window (inclusive), as a
+            string. Defaults to ``config.TEST_START``.
+        test_end: Last date of the final test window (inclusive), as a
+            string. Defaults to ``config.TEST_END``.
+        forecast_start: First date of the future forecast horizon (inclusive),
+            as a string. Defaults to ``config.FORECAST_START``.
+        forecast_end: Last date of the future forecast horizon (inclusive), as
+            a string. Defaults to ``config.FORECAST_END``.
 
     Returns:
         A ``PipelineResult`` with the working data, per-fold metrics, mean
-        validation metrics, and test metrics.
+        validation metrics, test metrics, and the future forecast for
+        ``[forecast_start, forecast_end]``.
 
     Raises:
-        ValueError: If required columns are missing or no terminals match.
+        ValueError: If required columns are missing, no terminals match, or
+            ``forecast_end`` is before ``forecast_start``.
     """
     required_columns = {
         DATE_COLUMN,
@@ -122,6 +146,8 @@ def run_forecasting_pipeline(
         duration_weeks=duration_weeks,
         step_weeks=step_weeks,
         n_splits=n_splits,
+        test_start=test_start,
+        test_end=test_end,
     )
 
     working[FORECAST_VOLUME_COLUMN] = pd.NA
@@ -154,6 +180,12 @@ def run_forecasting_pipeline(
         name: float(fold_metrics[name].mean()) for name in metric_names
     }
 
+    # Refit on every available observation (including the test window) and
+    # forecast the horizon that has no observed data at all.
+    future_forecast = _forecast_future_horizon(
+        working, model, forecast_start, forecast_end, drop_weekends
+    )
+
     return PipelineResult(
         data=working,
         fold_metrics=fold_metrics,
@@ -161,6 +193,7 @@ def run_forecasting_pipeline(
         test_metrics=test_metrics,
         validation_folds=validation_folds,
         test_split=test_split,
+        future_forecast=future_forecast,
     )
 
 
@@ -181,7 +214,9 @@ def _forecast_and_score(
     evaluation = split.evaluation[
         [DATE_COLUMN, LOCATION_COLUMN, ACTUAL_VOLUME_COLUMN, IS_MISSING_COLUMN]
     ]
-    merged = evaluation.merge(predictions, on=[DATE_COLUMN, LOCATION_COLUMN], how="left")
+    merged = evaluation.merge(
+        predictions, on=[DATE_COLUMN, LOCATION_COLUMN], how="left"
+    )
 
     # Exclude originally-missing days so metrics reflect observed volume only.
     scored = merged.loc[merged[IS_MISSING_COLUMN].eq(0)]
@@ -189,6 +224,60 @@ def _forecast_and_score(
         scored[ACTUAL_VOLUME_COLUMN], scored[FORECAST_COLUMN], metric_names
     )
     return metrics, merged
+
+
+def _forecast_future_horizon(
+    working: pd.DataFrame,
+    model: ForecastModel,
+    forecast_start: str,
+    forecast_end: str,
+    drop_weekends: bool,
+) -> pd.DataFrame:
+    """Forecast a horizon with no observed data, using all available history.
+
+    A fresh model copy is fit on every row in ``working`` (the full history
+    available, including the test window) and asked to forecast each date in
+    ``[forecast_start, forecast_end]`` for every terminal present in
+    ``working``. If ``drop_weekends`` is True, weekend dates are excluded from
+    the horizon to match how the model was trained.
+
+    Args:
+        working: Fully preprocessed data (filtered, optionally
+            weekend-dropped, imputed) covering all observed history.
+        model: Any ``ForecastModel``; a fresh copy is fit here so this call
+            does not share state with validation or test fitting.
+        forecast_start: First date of the horizon (inclusive), as a string.
+        forecast_end: Last date of the horizon (inclusive), as a string.
+        drop_weekends: If True, exclude Saturday and Sunday from the horizon.
+
+    Returns:
+        A long-format dataframe with ``date``, ``location``, and
+        ``forecast_volume`` columns, one row per terminal-date in the horizon.
+
+    Raises:
+        ValueError: If ``forecast_end`` is before ``forecast_start``.
+    """
+    start_ts = pd.Timestamp(forecast_start)
+    end_ts = pd.Timestamp(forecast_end)
+    if end_ts < start_ts:
+        raise ValueError(
+            f"forecast_end ({forecast_end}) must not be before forecast_start "
+            f"({forecast_start})."
+        )
+
+    horizon_dates = pd.date_range(start_ts, end_ts, freq="D")
+    if drop_weekends:
+        # Monday=0 ... Sunday=6; keep Monday through Friday only.
+        horizon_dates = horizon_dates[horizon_dates.dayofweek < 5]
+
+    fitted_model = deepcopy(model).fit(working)
+    predictions = fitted_model.predict(working, pd.DatetimeIndex(horizon_dates))
+
+    return (
+        predictions[[DATE_COLUMN, LOCATION_COLUMN, FORECAST_COLUMN]]
+        .rename(columns={FORECAST_COLUMN: FORECAST_VOLUME_COLUMN})
+        .sort_values([LOCATION_COLUMN, DATE_COLUMN], ignore_index=True)
+    )
 
 
 def _write_forecasts(
@@ -202,5 +291,7 @@ def _write_forecasts(
     row_keys = pd.MultiIndex.from_frame(working[[DATE_COLUMN, LOCATION_COLUMN]])
     mapped = forecast_lookup.reindex(row_keys)
     working[FORECAST_VOLUME_COLUMN] = working[FORECAST_VOLUME_COLUMN].astype("object")
-    working.loc[mapped.notna().to_numpy(), FORECAST_VOLUME_COLUMN] = mapped.dropna().to_numpy()
+    working.loc[mapped.notna().to_numpy(), FORECAST_VOLUME_COLUMN] = (
+        mapped.dropna().to_numpy()
+    )
     return working

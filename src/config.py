@@ -18,8 +18,13 @@ IS_MISSING_COLUMN = "is_missing"
 FORECAST_VOLUME_COLUMN = "forecast_volume"
 
 # Fixed final test window (inclusive on both ends). Held out from every fold.
-TEST_START = "2025-11-02"
-TEST_END = "2025-11-29"
+TEST_START = "2026-03-08"
+TEST_END = "2026-04-04"
+
+# Genuine future forecast horizon (inclusive on both ends). No observed data
+# exists for this window; the model forecasts it using all available history.
+FORECAST_START = "2026-04-05"
+FORECAST_END = "2026-05-30"
 
 # Default rolling-validation window length, expressed in weeks.
 DEFAULT_VALIDATION_WEEKS = 4
