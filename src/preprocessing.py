@@ -2,7 +2,12 @@
 
 import pandas as pd
 
-from .config import ACTUAL_VOLUME_COLUMN, DATE_COLUMN, LOCATION_COLUMN
+from .config import (
+    ACTUAL_VOLUME_COLUMN,
+    DATE_COLUMN,
+    IS_MISSING_COLUMN,
+    LOCATION_COLUMN,
+)
 
 
 def complete_terminal_calendar(dataframe: pd.DataFrame) -> pd.DataFrame:
@@ -10,7 +15,8 @@ def complete_terminal_calendar(dataframe: pd.DataFrame) -> pd.DataFrame:
 
     The returned data contains each date from the earliest through latest observed
     date for every terminal. Rows created for missing terminal-date combinations
-    receive an actual volume of zero.
+    receive an actual volume of zero and an ``is_missing`` flag of one. Original
+    observations receive an ``is_missing`` flag of zero.
 
     Args:
         dataframe: Validated output from ``load_forecast_data``.
@@ -50,10 +56,13 @@ def complete_terminal_calendar(dataframe: pd.DataFrame) -> pd.DataFrame:
         [dates, terminals], names=[DATE_COLUMN, LOCATION_COLUMN]
     )
 
-    # reindex(fill_value=0) only fills rows that are newly created by reindexing.
-    return (
-        dataframe.set_index([DATE_COLUMN, LOCATION_COLUMN])
-        .reindex(complete_index, fill_value=0)
-        .reset_index()
-        .sort_values([LOCATION_COLUMN, DATE_COLUMN], ignore_index=True)
+    original_index = dataframe.set_index([DATE_COLUMN, LOCATION_COLUMN]).index
+    completed = dataframe.set_index([DATE_COLUMN, LOCATION_COLUMN]).reindex(
+        complete_index
+    )
+    completed[IS_MISSING_COLUMN] = (~complete_index.isin(original_index)).astype("int8")
+    completed.loc[completed[IS_MISSING_COLUMN].eq(1), ACTUAL_VOLUME_COLUMN] = 0
+
+    return completed.reset_index().sort_values(
+        [LOCATION_COLUMN, DATE_COLUMN], ignore_index=True
     )

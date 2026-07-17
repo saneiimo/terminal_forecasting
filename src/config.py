@@ -12,6 +12,21 @@ DATA_PATH = PROJECT_ROOT / "data.csv"
 DATE_COLUMN = "date"
 LOCATION_COLUMN = "location"
 ACTUAL_VOLUME_COLUMN = "actual"
+IS_MISSING_COLUMN = "is_missing"
+
+# Column holding model predictions written back onto the working dataframe.
+FORECAST_VOLUME_COLUMN = "forecast_volume"
+
+# Fixed final test window (inclusive on both ends). Held out from every fold.
+TEST_START = "2025-11-02"
+TEST_END = "2025-11-29"
+
+# Default rolling-validation window length, expressed in weeks.
+DEFAULT_VALIDATION_WEEKS = 4
+
+# Seasonal period for weekly patterns: a value one week (seven days) earlier is
+# the same weekday. Used by both imputation and the seasonal-naive model.
+SEASONAL_PERIOD_DAYS = 7
 
 # Keep the expected header order explicit so input schema changes are caught early.
 EXPECTED_COLUMNS = (
