@@ -1,2 +1,5 @@
 pandas
+numpy
 jupyter
+holidays
+matplotlib
