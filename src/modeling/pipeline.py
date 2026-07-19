@@ -18,9 +18,13 @@ from ..config import (
     TEST_START,
 )
 from .imputation import impute_same_weekday_last_week
-from .metrics import evaluate
+from .metrics import evaluate, evaluate_by_group
 from .models import FORECAST_COLUMN, ForecastModel, SeasonalNaiveModel
 from .splits import DataSplit, generate_time_based_splits
+
+# Sentinel value accepted by ``terminals`` to select every terminal present
+# in the input dataframe instead of an explicit list.
+ALL_TERMINALS = "all"
 
 
 @dataclass
@@ -33,13 +37,20 @@ class PipelineResult:
             last validation fold.
         fold_metrics: One row per validation fold with its window bounds and
             metric values.
-        validation_metrics_mean: Mean of each metric across validation folds.
-        test_metrics: Metrics on the final test window.
+        validation_metrics_mean: Mean of each metric across validation folds,
+            pooled across all selected terminals.
+        test_metrics: Metrics on the final test window, pooled across all
+            selected terminals.
         validation_folds: The validation ``DataSplit`` objects.
         test_split: The final test ``DataSplit``.
         future_forecast: Forecasts for ``[forecast_start, forecast_end]``, a
             horizon with no observed data. Columns are ``date``, ``location``,
             and ``forecast_volume``.
+        validation_metrics_by_terminal_mean: Mean of each metric across
+            validation folds, broken down by terminal. Indexed by terminal
+            with one column per metric.
+        test_metrics_by_terminal: Metrics on the final test window, broken
+            down by terminal. Indexed by terminal with one column per metric.
     """
 
     data: pd.DataFrame
@@ -49,11 +60,15 @@ class PipelineResult:
     validation_folds: list[DataSplit] = field(default_factory=list)
     test_split: DataSplit | None = None
     future_forecast: pd.DataFrame = field(default_factory=pd.DataFrame)
+    validation_metrics_by_terminal_mean: pd.DataFrame = field(
+        default_factory=pd.DataFrame
+    )
+    test_metrics_by_terminal: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def run_forecasting_pipeline(
     dataframe: pd.DataFrame,
-    terminals: list,
+    terminals: list | str,
     model: ForecastModel | None = None,
     metric_names: tuple[str, ...] = ("wape", "mae"),
     duration_weeks: int = DEFAULT_VALIDATION_WEEKS,
@@ -81,7 +96,8 @@ def run_forecasting_pipeline(
     Args:
         dataframe: Calendar-complete data with date, location, actual, and
             ``is_missing`` columns.
-        terminals: Terminal identifiers to include in the run.
+        terminals: Terminal identifiers to include in the run, or the string
+            ``"all"`` to include every terminal present in ``dataframe``.
         model: Any ``ForecastModel``. A fresh copy is fitted per split so folds
             never share state. Defaults to ``SeasonalNaiveModel``.
         metric_names: Registered metric names to report.
@@ -100,12 +116,14 @@ def run_forecasting_pipeline(
 
     Returns:
         A ``PipelineResult`` with the working data, per-fold metrics, mean
-        validation metrics, test metrics, and the future forecast for
-        ``[forecast_start, forecast_end]``.
+        validation metrics (pooled and by terminal), test metrics (pooled and
+        by terminal), and the future forecast for ``[forecast_start,
+        forecast_end]``.
 
     Raises:
-        ValueError: If required columns are missing, no terminals match, or
-            ``forecast_end`` is before ``forecast_start``.
+        ValueError: If required columns are missing, ``terminals`` is a string
+            other than ``"all"``, no terminals match, or ``forecast_end`` is
+            before ``forecast_start``.
     """
     required_columns = {
         DATE_COLUMN,
@@ -122,7 +140,16 @@ def run_forecasting_pipeline(
     if model is None:
         model = SeasonalNaiveModel()
 
-    terminal_strings = {str(terminal) for terminal in terminals}
+    if isinstance(terminals, str):
+        if terminals != ALL_TERMINALS:
+            raise ValueError(
+                "terminals must be a list of terminal identifiers or the "
+                f"string '{ALL_TERMINALS}'. Got: {terminals!r}."
+            )
+        terminal_strings = set(dataframe[LOCATION_COLUMN].astype(str).unique())
+    else:
+        terminal_strings = {str(terminal) for terminal in terminals}
+
     working = dataframe.loc[
         dataframe[LOCATION_COLUMN].astype(str).isin(terminal_strings)
     ].copy()
@@ -153,8 +180,11 @@ def run_forecasting_pipeline(
     working[FORECAST_VOLUME_COLUMN] = pd.NA
 
     fold_metric_rows: list[dict] = []
+    fold_terminal_metrics: list[pd.DataFrame] = []
     for fold in validation_folds:
-        metrics, predictions = _forecast_and_score(fold, model, metric_names)
+        metrics, metrics_by_terminal, predictions = _forecast_and_score(
+            fold, model, metric_names
+        )
         fold_metric_rows.append(
             {
                 "fold": fold.label,
@@ -164,13 +194,14 @@ def run_forecasting_pipeline(
                 **metrics,
             }
         )
+        fold_terminal_metrics.append(metrics_by_terminal)
 
     # Only the most recent validation fold's forecasts are written back.
     last_fold = validation_folds[-1]
-    _, last_fold_predictions = _forecast_and_score(last_fold, model, metric_names)
+    _, _, last_fold_predictions = _forecast_and_score(last_fold, model, metric_names)
     working = _write_forecasts(working, last_fold_predictions)
 
-    test_metrics, test_predictions = _forecast_and_score(
+    test_metrics, test_metrics_by_terminal, test_predictions = _forecast_and_score(
         test_split, model, metric_names
     )
     working = _write_forecasts(working, test_predictions)
@@ -179,6 +210,13 @@ def run_forecasting_pipeline(
     validation_metrics_mean = {
         name: float(fold_metrics[name].mean()) for name in metric_names
     }
+    # Average each terminal's metrics across folds, so the breakdown mirrors
+    # validation_metrics_mean but per terminal instead of pooled.
+    validation_metrics_by_terminal_mean = (
+        pd.concat(fold_terminal_metrics)
+        .groupby(level=0)[list(metric_names)]
+        .mean()
+    )
 
     # Refit on every available observation (including the test window) and
     # forecast the horizon that has no observed data at all.
@@ -194,6 +232,8 @@ def run_forecasting_pipeline(
         validation_folds=validation_folds,
         test_split=test_split,
         future_forecast=future_forecast,
+        validation_metrics_by_terminal_mean=validation_metrics_by_terminal_mean,
+        test_metrics_by_terminal=test_metrics_by_terminal,
     )
 
 
@@ -201,11 +241,12 @@ def _forecast_and_score(
     split: DataSplit,
     model: ForecastModel,
     metric_names: tuple[str, ...],
-) -> tuple[dict[str, float], pd.DataFrame]:
+) -> tuple[dict[str, float], pd.DataFrame, pd.DataFrame]:
     """Fit a fresh model copy on a split and score its evaluation window.
 
-    Returns the pooled metrics (computed on genuinely observed days only) and
-    the full prediction frame for the evaluation window, aligned to actuals.
+    Returns the pooled metrics and the per-terminal metrics (both computed on
+    genuinely observed days only), plus the full prediction frame for the
+    evaluation window, aligned to actuals.
     """
     fitted_model = deepcopy(model).fit(split.train)
     horizon_dates = pd.DatetimeIndex(split.evaluation[DATE_COLUMN].unique())
@@ -223,7 +264,10 @@ def _forecast_and_score(
     metrics = evaluate(
         scored[ACTUAL_VOLUME_COLUMN], scored[FORECAST_COLUMN], metric_names
     )
-    return metrics, merged
+    metrics_by_terminal = evaluate_by_group(
+        scored, LOCATION_COLUMN, ACTUAL_VOLUME_COLUMN, FORECAST_COLUMN, metric_names
+    )
+    return metrics, metrics_by_terminal, merged
 
 
 def _forecast_future_horizon(
