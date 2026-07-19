@@ -10,6 +10,7 @@ from ..config import (
     LOCATION_COLUMN,
 )
 from ..date_features import NATIONWIDE_HOLIDAY_NAMES, get_nationwide_holiday_calendar
+from ._shared import sorted_terminals
 
 _DAY_ORDER = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -22,8 +23,8 @@ def summarize_volume_by_day_of_week(
 
     Args:
         dataframe: Data containing location, actual, day_name, is_weekend,
-            if_nationwide_hol, and if_shifted_hol, such as the output of
-            ``add_date_features``.
+            is_nationwide_hol, and is_shifted_nationwide, such as the output
+            of ``add_date_features``.
         include_nationwide_holidays: If False, exclude nationwide holidays and
             their shifted Monday observations from all calculations.
 
@@ -42,8 +43,8 @@ def summarize_volume_by_day_of_week(
         ACTUAL_VOLUME_COLUMN,
         "day_name",
         "is_weekend",
-        "if_nationwide_hol",
-        "if_shifted_hol",
+        "is_nationwide_hol",
+        "is_shifted_nationwide",
     }
     missing_columns = required_columns.difference(dataframe.columns)
     if missing_columns:
@@ -54,15 +55,15 @@ def summarize_volume_by_day_of_week(
     data = dataframe.copy()
 
     if not include_nationwide_holidays:
-        is_nationwide_or_shifted = data["if_nationwide_hol"].eq(1) | data[
-            "if_shifted_hol"
+        is_nationwide_or_shifted = data["is_nationwide_hol"].eq(1) | data[
+            "is_shifted_nationwide"
         ].eq(1)
         data = data.loc[~is_nationwide_or_shifted]
 
     if data.empty:
         raise ValueError("No data remains after applying the holiday filter.")
 
-    terminals = _sorted_terminals(data[LOCATION_COLUMN])
+    terminals = sorted_terminals(data[LOCATION_COLUMN])
 
     def calculate_statistics(grouped_data: pd.DataFrame) -> pd.DataFrame:
         """Return average, standard deviation, and coefficient of variation."""
@@ -129,12 +130,12 @@ def summarize_weekday_nationwide_holidays(
     """Summarize non-missing rows and average volume for nationwide holidays.
 
     Weekend nationwide holidays are excluded from the output; their shifted
-    Monday observations are included instead, matching the ``if_shifted_hol``
-    definition used in ``add_date_features``.
+    Monday observations are included instead, matching the
+    ``is_shifted_nationwide`` definition used in ``add_date_features``.
 
     Args:
-        dataframe: Data containing ``is_weekend``, ``if_nationwide_hol``, and
-            ``if_shifted_hol`` columns, such as the output of
+        dataframe: Data containing ``is_weekend``, ``is_nationwide_hol``, and
+            ``is_shifted_nationwide`` columns, such as the output of
             ``add_date_features``.
         date_column: Name of the parsed datetime column.
         location_column: Name of the terminal identifier column.
@@ -155,8 +156,8 @@ def summarize_weekday_nationwide_holidays(
         volume_column,
         missing_column,
         "is_weekend",
-        "if_nationwide_hol",
-        "if_shifted_hol",
+        "is_nationwide_hol",
+        "is_shifted_nationwide",
     }
     missing_columns = required_columns.difference(dataframe.columns)
     if missing_columns:
@@ -171,13 +172,13 @@ def summarize_weekday_nationwide_holidays(
         data[date_column].dt.year.max() + 1,
     )
     # Reuse the single source of truth for nationwide holiday naming so this
-    # report always matches the if_nationwide_hol/if_shifted_hol flags.
+    # report always matches the is_nationwide_hol/is_shifted_nationwide flags.
     nationwide_holiday_calendar = get_nationwide_holiday_calendar(list(years))
 
     # Keep weekday holiday dates. Actual weekend holidays are excluded, while
     # shifted Monday dates are retained because they are weekdays.
     weekday_holiday_data = data.loc[
-        data["if_nationwide_hol"].eq(1) & data["is_weekend"].eq(0)
+        data["is_nationwide_hol"].eq(1) & data["is_weekend"].eq(0)
     ].copy()
 
     weekday_holiday_data["holiday_type"] = weekday_holiday_data["_calendar_date"].map(
@@ -189,7 +190,7 @@ def summarize_weekday_nationwide_holidays(
         weekday_holiday_data[missing_column].eq(0)
     ].copy()
 
-    terminals = _sorted_terminals(data[location_column])
+    terminals = sorted_terminals(data[location_column])
 
     non_missing_count_table = (
         observed_holiday_data.pivot_table(
@@ -215,17 +216,3 @@ def summarize_weekday_nationwide_holidays(
     )
 
     return non_missing_count_table, average_actual_table
-
-
-def _sorted_terminals(location_values: pd.Series) -> list:
-    """Sort terminal identifiers numerically when possible, else alphabetically."""
-
-    def terminal_sort_key(value):
-        value_as_string = str(value)
-        return (
-            (0, int(value_as_string))
-            if value_as_string.isdigit()
-            else (1, value_as_string)
-        )
-
-    return sorted(location_values.unique(), key=terminal_sort_key)
