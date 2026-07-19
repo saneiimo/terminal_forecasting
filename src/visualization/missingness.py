@@ -4,6 +4,9 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from ..config import VIZ_COLORS, VIZ_FIGSIZE_WIDE
+from .style import apply_visualization_style, style_axes
+
 
 def plot_missingness_heatmap(
     dataframe: pd.DataFrame,
@@ -19,13 +22,15 @@ def plot_missingness_heatmap(
         include_nationwide_holidays: Whether to include nationwide holidays and
             shifted Monday observations for nationwide holidays on weekends.
     """
+    apply_visualization_style()
+
     required_columns = {
         "date",
         "location",
         "is_missing",
         "is_weekend",
-        "if_nationwide_hol",
-        "if_shifted_hol",
+        "is_nationwide_hol",
+        "is_shifted_nationwide",
     }
     missing_columns = required_columns.difference(dataframe.columns)
     if missing_columns:
@@ -45,9 +50,9 @@ def plot_missingness_heatmap(
 
     plot_data = plot_data.loc[is_selected_day_type]
 
-    is_nationwide_holiday = (
-        plot_data["if_nationwide_hol"].eq(1) | plot_data["if_shifted_hol"].eq(1)
-    )
+    is_nationwide_holiday = plot_data["is_nationwide_hol"].eq(1) | plot_data[
+        "is_shifted_nationwide"
+    ].eq(1)
 
     if not include_nationwide_holidays:
         plot_data = plot_data.loc[~is_nationwide_holiday]
@@ -57,12 +62,11 @@ def plot_missingness_heatmap(
     terminals = sorted(dataframe["location"].unique(), key=str)
     terminal_to_y = {terminal: index for index, terminal in enumerate(terminals)}
 
-    fig, ax = plt.subplots(figsize=(16, 5.5))
-    ax.set_facecolor("#FAFAFA")
+    fig, ax = plt.subplots(figsize=VIZ_FIGSIZE_WIDE)
     ax.scatter(
         missing_points["date"],
         missing_points["location"].map(terminal_to_y),
-        color="#D94F4F",
+        color=VIZ_COLORS["alert"],
         s=14,
         alpha=0.85,
         linewidths=0,
@@ -85,7 +89,7 @@ def plot_missingness_heatmap(
     if include_nationwide_holidays:
         title += ", including nationwide and shifted holidays"
 
-    ax.set_title(title, loc="left", pad=12, fontsize=14, fontweight="bold")
+    style_axes(ax, title=title)
     ax.set_xlabel("Date")
     ax.set_ylabel("")
     ax.grid(False)
