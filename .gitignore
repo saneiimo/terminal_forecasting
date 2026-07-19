@@ -6,8 +6,13 @@ __pycache__/
 # csv file
 *.csv
 
-# word fild
+# word file
 *.docx
+*.doc
+
+# ppt file
+*.pptx
+*.ppt
 
 # C extensions
 *.so
