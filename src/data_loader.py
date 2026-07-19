@@ -17,6 +17,10 @@ from .config import (
 def load_forecast_data(file_path: str | Path = DATA_PATH) -> pd.DataFrame:
     """Load a forecasting CSV after validating its schema and date values.
 
+    Column headers are matched case-insensitively (and with surrounding
+    whitespace stripped); the returned dataframe always has lower-case
+    column names regardless of the casing used in the source file.
+
     Args:
         file_path: Path to the source CSV file.
 
@@ -32,6 +36,7 @@ def load_forecast_data(file_path: str | Path = DATA_PATH) -> pd.DataFrame:
         raise FileNotFoundError(f"CSV file not found: {path}")
 
     dataframe = pd.read_csv(path)
+    dataframe.columns = [str(column).strip().lower() for column in dataframe.columns]
     _validate_columns(dataframe.columns.tolist(), path)
     dataframe[DATE_COLUMN] = _parse_dates(dataframe[DATE_COLUMN], path)
     dataframe[LOCATION_COLUMN] = _parse_locations(dataframe[LOCATION_COLUMN], path)
