@@ -63,3 +63,42 @@ def evaluate(
             )
         results[name] = METRIC_REGISTRY[name](y_true, y_pred)
     return results
+
+
+def evaluate_by_group(
+    dataframe: pd.DataFrame,
+    group_column: str,
+    actual_column: str,
+    forecast_column: str,
+    metric_names: tuple[str, ...] = ("wape", "mae"),
+) -> pd.DataFrame:
+    """Compute registered metrics separately for each group (for example, terminal).
+
+    This mirrors :func:`evaluate` but scores each group independently instead
+    of pooling every row together, so callers can see whether accuracy is
+    consistent across groups or driven by a subset of them.
+
+    Args:
+        dataframe: Data containing the actual, forecast, and grouping columns.
+        group_column: Column identifying the group to score separately.
+        actual_column: Column with observed values.
+        forecast_column: Column with forecast values.
+        metric_names: Names of metrics to compute; each must be registered in
+            ``METRIC_REGISTRY``.
+
+    Returns:
+        One row per group, indexed by ``group_column`` and sorted by group,
+        with one column per requested metric.
+
+    Raises:
+        KeyError: If a requested metric name is not registered.
+    """
+    rows: list[dict] = []
+    for group_value, group_data in dataframe.groupby(group_column, sort=True):
+        metrics = evaluate(
+            group_data[actual_column], group_data[forecast_column], metric_names
+        )
+        rows.append({group_column: group_value, **metrics})
+    return pd.DataFrame(rows, columns=[group_column, *metric_names]).set_index(
+        group_column
+    )
