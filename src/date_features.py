@@ -65,10 +65,10 @@ def add_date_features(
         is_weekend: 1 for Saturday and Sunday.
         is_{DAY}: One-hot encoding of ``day_name`` (for example ``is_Mon``).
         dow: 0 (Mon)--6 (Sun) day-of-week index.
-        if_nationwide_hol: 1 for nationwide holidays, including the Monday a
+        is_nationwide_hol: 1 for nationwide holidays, including the Monday a
             weekend holiday is shifted to.
-        if_shifted_hol: 1 only for the Monday a weekend nationwide holiday
-            shifted to (a subset of ``if_nationwide_hol``).
+        is_shifted_nationwide: 1 only for the Monday a weekend nationwide
+            holiday shifted to (a subset of ``is_nationwide_hol``).
         days_to_closest_holiday: Absolute day distance to the nearest
             nationwide holiday (0 if the date itself is one).
         is_first_week_of_month, is_last_week_of_month: 1 if the date falls in
@@ -77,7 +77,18 @@ def add_date_features(
         woy_sin, woy_cos: Cyclical encoding of ISO week of year.
         month_sin, month_cos: Cyclical encoding of month of year.
         is_fed_hol: 1 for Canadian federal (government) holidays.
+        is_shifted_fed: 1 only for the Monday a weekend federal holiday
+            shifted to (a subset of ``is_fed_hol`` -- the ``holidays``
+            package already folds this shift into ``is_fed_hol`` itself, so
+            this column just isolates that subset).
         is_{PROV}_hol: Provincial/territorial holiday flag for each province.
+        is_shifted_prov: 1 if any province's holiday falls on a weekend and
+            this date is the following Monday it shifts to. Unlike the
+            federal calendar, the ``holidays`` package does not consistently
+            auto-shift provincial holidays (for example, Quebec's
+            Saint-Jean-Baptiste Day is not shifted even when it falls on a
+            Saturday), so this flag is computed explicitly here and is
+            **not** already folded into the ``is_{PROV}_hol`` columns above.
 
     Args:
         dataframe: Data containing a parsed date column, such as the output of
@@ -135,10 +146,15 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
     date_values = date_series.dt.date
     federal_calendar = holidays.CA(years=years, categories="government")
     features["is_fed_hol"] = date_values.isin(federal_calendar).astype("int8")
+    features["is_shifted_fed"] = date_values.isin(
+        _build_federal_shifted_holidays(years)
+    ).astype("int8")
 
-    nationwide_holidays, shifted_holidays = _build_nationwide_holidays(years)
-    features["if_nationwide_hol"] = date_values.isin(nationwide_holidays).astype("int8")
-    features["if_shifted_hol"] = date_values.isin(shifted_holidays).astype("int8")
+    nationwide_holidays, shifted_nationwide_holidays = _build_nationwide_holidays(years)
+    features["is_nationwide_hol"] = date_values.isin(nationwide_holidays).astype("int8")
+    features["is_shifted_nationwide"] = date_values.isin(
+        shifted_nationwide_holidays
+    ).astype("int8")
     features["days_to_closest_holiday"] = _days_to_closest_holiday(
         date_series, nationwide_holidays
     )
@@ -148,11 +164,16 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
             "int8"
         )
 
-    for province_code in PROV_NAME_TO_CODE.values():
+    province_codes = list(PROV_NAME_TO_CODE.values())
+    for province_code in province_codes:
         provincial_calendar = holidays.CA(subdiv=province_code, years=years)
         features[f"is_{province_code}_hol"] = date_values.isin(
             provincial_calendar
         ).astype("int8")
+
+    features["is_shifted_prov"] = date_values.isin(
+        _build_provincial_shifted_holidays(years, province_codes)
+    ).astype("int8")
 
     day_of_month = date_series.dt.day
     days_in_month = date_series.dt.days_in_month
@@ -185,8 +206,8 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
         date_column,
         "day_name",
         "is_weekend",
-        "if_nationwide_hol",
-        "if_shifted_hol",
+        "is_nationwide_hol",
+        "is_shifted_nationwide",
         "days_to_closest_holiday",
         "is_first_week_of_month",
         "is_last_week_of_month",
@@ -199,7 +220,9 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
         *day_of_week_columns,
         "dow",
         "is_fed_hol",
+        "is_shifted_fed",
         *provincial_holiday_columns,
+        "is_shifted_prov",
     ]
     return features[column_order]
 
@@ -214,6 +237,19 @@ def _cyclical_encode(values: pd.Series, period: int) -> tuple[pd.Series, pd.Seri
     """
     radians = 2 * np.pi * values.astype("float64") / period
     return np.sin(radians), np.cos(radians)
+
+
+def _shift_weekend_to_monday(holiday_date: date) -> date | None:
+    """Return the Monday a Saturday/Sunday ``holiday_date`` is observed on.
+
+    Returns ``None`` if ``holiday_date`` doesn't fall on a weekend, since no
+    shift applies. This is the single shift rule shared by the nationwide,
+    federal, and provincial shifted-holiday builders below, so "shifted
+    holiday" means the same thing everywhere in this module.
+    """
+    if holiday_date.weekday() < 5:
+        return None
+    return holiday_date + timedelta(days=7 - holiday_date.weekday())
 
 
 def get_nationwide_holiday_calendar(years: list[int]) -> dict[date, str]:
@@ -244,9 +280,9 @@ def get_nationwide_holiday_calendar(years: list[int]) -> dict[date, str]:
 
         nationwide_holiday_calendar[holiday_date] = holiday_name
 
-        if holiday_date.weekday() >= 5:
-            next_monday = holiday_date + timedelta(days=7 - holiday_date.weekday())
-            nationwide_holiday_calendar[next_monday] = holiday_name
+        shifted_date = _shift_weekend_to_monday(holiday_date)
+        if shifted_date is not None:
+            nationwide_holiday_calendar[shifted_date] = holiday_name
 
     return nationwide_holiday_calendar
 
@@ -270,6 +306,69 @@ def _build_nationwide_holidays(
     }
 
     return nationwide_holidays, shifted_holidays
+
+
+def _build_federal_shifted_holidays(years: list[int]) -> set:
+    """Return dates federal holidays are shifted to when they fall on a weekend.
+
+    The ``holidays`` package's "government" category already folds this
+    shift into its default (observed) calendar -- for example, Canada Day
+    2023 fell on a Saturday and the package already marks the following
+    Monday as "Canada Day (observed)". This function isolates just that
+    shifted subset (by diffing against the unobserved calendar) so it can be
+    exposed as its own ``is_shifted_fed`` column, using the same
+    ``_shift_weekend_to_monday`` rule as the nationwide and provincial
+    builders for consistency.
+
+    Args:
+        years: Calendar years to build holidays for.
+
+    Returns:
+        Set of ``datetime.date`` shifted (Monday) observance dates.
+    """
+    unobserved_calendar = holidays.CA(
+        years=years, categories="government", observed=False
+    )
+    shifted_holidays = set()
+    for holiday_date in unobserved_calendar:
+        shifted_date = _shift_weekend_to_monday(holiday_date)
+        if shifted_date is not None:
+            shifted_holidays.add(shifted_date)
+    return shifted_holidays
+
+
+def _build_provincial_shifted_holidays(
+    years: list[int], province_codes: list[str]
+) -> set:
+    """Return dates any province's holiday is shifted to over a weekend.
+
+    Unlike the federal "government" category, the ``holidays`` package does
+    not consistently auto-observe weekend holidays for every province -- for
+    example, Quebec's Saint-Jean-Baptiste Day is not shifted to a Monday even
+    when it falls on a Saturday. The shift is therefore always computed
+    explicitly here (from each province's unobserved calendar) rather than
+    relying on the package's per-province observed logic, so the resulting
+    flag is not already reflected in the ``is_{PROV}_hol`` columns.
+
+    Args:
+        years: Calendar years to build holidays for.
+        province_codes: Canada Post province/territory codes to check.
+
+    Returns:
+        Set of ``datetime.date`` shifted (Monday) observance dates, pooled
+        across every province in ``province_codes`` (a date is included if
+        at least one province shifts a holiday to it).
+    """
+    shifted_holidays = set()
+    for province_code in province_codes:
+        unobserved_calendar = holidays.CA(
+            subdiv=province_code, years=years, observed=False
+        )
+        for holiday_date in unobserved_calendar:
+            shifted_date = _shift_weekend_to_monday(holiday_date)
+            if shifted_date is not None:
+                shifted_holidays.add(shifted_date)
+    return shifted_holidays
 
 
 def _days_to_closest_holiday(dates: pd.Series, holiday_dates: set) -> pd.Series:
