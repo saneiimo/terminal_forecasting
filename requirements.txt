@@ -3,3 +3,6 @@ numpy
 jupyter
 holidays
 matplotlib
+plotly
+statsmodels
+pmdarima
