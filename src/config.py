@@ -42,3 +42,62 @@ EXPECTED_COLUMNS = (
 
 # Python strptime format used by the source dataset, for example: 2021-01-03.
 DATE_FORMAT = "%Y-%m-%d"
+
+# ---------------------------------------------------------------------------
+# Visualization style (fonts, sizes, palette). Edit here to restyle all charts.
+# ---------------------------------------------------------------------------
+
+# Font families. Titles use the display serif; all other chart text uses the
+# sans body face. Files under ``assets/fonts`` are registered at runtime.
+VIZ_TITLE_FONT_FAMILY = "Cormorant Garamond"
+VIZ_BODY_FONT_FAMILY = "Barlow"
+
+# Font sizes in points (matplotlib) / pixels (plotly layout fonts).
+VIZ_FONT_SIZE_TITLE = 16
+VIZ_FONT_SIZE_SUBTITLE = 13
+VIZ_FONT_SIZE_AXIS_TITLE = 11
+VIZ_FONT_SIZE_TICK = 10
+VIZ_FONT_SIZE_LEGEND = 10
+VIZ_FONT_SIZE_ANNOTATION = 9
+
+# Named roles in a shared, low-saturation palette. Prefer these keys over
+# hard-coded hex values so every chart stays consistent.
+VIZ_COLORS = {
+    "primary": "#2F4A6A",       # deep slate blue — main series / bars
+    "secondary": "#C47B5B",     # terracotta — secondary series / weekends
+    "tertiary": "#5B8A8A",      # muted teal — third series / accents
+    "quaternary": "#7A6B8A",    # dusty mauve — fourth category
+    "quinary": "#C4A35A",       # warm gold — fifth category / highlights
+    "senary": "#6B8F71",        # sage — sixth category / medians
+    "alert": "#B85C5C",         # muted red — missing / spikes / warnings
+    "neutral": "#6B7280",       # mid gray — baselines / connecting lines
+    "muted": "#A8A29E",         # light warm gray — background series
+    "grid": "#E5E2DC",          # faint grid / monday guides
+    "background": "#FAFAF8",    # figure / axes face
+    "text": "#2C2C2C",          # primary text
+    "spine": "#B0AFA8",         # axis spines
+}
+
+# Ordered categorical palette (cycles for multi-series charts).
+VIZ_PALETTE = (
+    VIZ_COLORS["primary"],
+    VIZ_COLORS["secondary"],
+    VIZ_COLORS["tertiary"],
+    VIZ_COLORS["quaternary"],
+    VIZ_COLORS["quinary"],
+    VIZ_COLORS["senary"],
+    VIZ_COLORS["alert"],
+    VIZ_COLORS["neutral"],
+)
+
+# Sequential / diverging colormaps for heatmaps (matplotlib colormap names).
+VIZ_CMAP_SEQUENTIAL = "Blues"
+VIZ_CMAP_DIVERGING = "RdBu_r"
+
+# Default figure sizes (width, height) in inches.
+VIZ_FIGSIZE_WIDE = (13.0, 5.5)
+VIZ_FIGSIZE_STANDARD = (11.0, 5.0)
+VIZ_FIGSIZE_TALL = (10.0, 7.0)
+
+# Directory holding downloaded TTF/OTF faces for the configured families.
+VIZ_FONTS_DIR = PROJECT_ROOT / "assets" / "fonts"
