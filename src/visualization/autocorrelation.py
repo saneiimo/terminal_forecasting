@@ -97,7 +97,7 @@ def plot_terminal_acf_pacf(
         max_supported_lag = min(nlags, len(series) // 2 - 1)
         if max_supported_lag < 1:
             raise ValueError(
-                f"Terminal '{terminal}' has only {len(series)} usable "
+                f"Location '{terminal}' has only {len(series)} usable "
                 "pre-test observations; at least 4 are needed for PACF."
             )
 
@@ -137,7 +137,7 @@ def plot_terminal_acf_pacf(
                 pacf_values=result["pacf"],
                 acf_confint=result["acf_confint"],
                 pacf_confint=result["pacf_confint"],
-                title_suffix=f"Terminal {terminal}",
+                title_suffix=f"Location {terminal}",
                 drop_weekends=drop_weekends,
             )
         return
@@ -157,7 +157,7 @@ def plot_terminal_acf_pacf(
         pacf_values=average_pacf,
         acf_confint=None,
         pacf_confint=None,
-        title_suffix=f"Average across {len(terminal_results)} terminals",
+        title_suffix=f"Average across {len(terminal_results)} locations",
         drop_weekends=drop_weekends,
     )
 
