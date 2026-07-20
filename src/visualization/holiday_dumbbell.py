@@ -89,8 +89,8 @@ def plot_holiday_volume_reduction_dumbbell(
 
     ax.axvline(0, color=VIZ_COLORS["neutral"], linestyle="--", linewidth=1)
     ax.set_yticks(y_positions)
-    ax.set_yticklabels([f"Terminal {terminal}" for terminal in terminals])
-    ax.invert_yaxis()
+    ax.set_yticklabels([str(terminal) for terminal in terminals])
+    ax.set_ylabel("Location")
     ax.set_xlabel("Volume reduction vs. ordinary day (%)")
     ax.grid(axis="x", linestyle=":", alpha=0.5)
 
