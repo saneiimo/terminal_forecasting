@@ -36,6 +36,55 @@ class DataSplit:
     is_test: bool = False
 
 
+def _month_bounds(month_start: pd.Timestamp) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Return inclusive ``(start, end)`` for the calendar month of ``month_start``."""
+    start = pd.Timestamp(month_start).normalize().replace(day=1)
+    end = start + pd.offsets.MonthEnd(0)
+    return start, end
+
+
+def _last_complete_month_bounds(max_date: pd.Timestamp) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Return inclusive bounds for the last fully observed calendar month.
+
+    If ``max_date`` falls on the last day of its month, that month is complete.
+    Otherwise the previous calendar month is treated as the last complete month.
+    """
+    max_date = pd.Timestamp(max_date).normalize()
+    month_end = max_date + pd.offsets.MonthEnd(0)
+    if max_date >= month_end:
+        return _month_bounds(max_date)
+    previous_month_end = max_date.replace(day=1) - pd.Timedelta(days=1)
+    return _month_bounds(previous_month_end)
+
+
+def _build_split(
+    data: pd.DataFrame,
+    date_column: str,
+    label: str,
+    eval_start: pd.Timestamp,
+    eval_end: pd.Timestamp,
+    *,
+    is_test: bool = False,
+) -> DataSplit:
+    """Slice an expanding-window train set and an evaluation window."""
+    train = data.loc[data[date_column] < eval_start]
+    evaluation = data.loc[
+        (data[date_column] >= eval_start) & (data[date_column] <= eval_end)
+    ]
+    if train.empty:
+        raise ValueError(
+            f"Split '{label}' starting {eval_start.date()} has no training data."
+        )
+    return DataSplit(
+        label=label,
+        train=train,
+        evaluation=evaluation,
+        eval_start=eval_start,
+        eval_end=eval_end,
+        is_test=is_test,
+    )
+
+
 def generate_time_based_splits(
     dataframe: pd.DataFrame,
     duration_weeks: int = DEFAULT_VALIDATION_WEEKS,
@@ -95,36 +144,104 @@ def generate_time_based_splits(
     for reverse_index in range(n_splits):
         eval_end = latest_eval_end - reverse_index * step
         eval_start = eval_end - duration + one_day
-        train = data.loc[data[date_column] < eval_start]
-        evaluation = data.loc[
-            (data[date_column] >= eval_start) & (data[date_column] <= eval_end)
-        ]
-        if train.empty:
+        try:
+            folds.append(
+                _build_split(
+                    data,
+                    date_column,
+                    label=f"fold_{n_splits - reverse_index}",
+                    eval_start=eval_start,
+                    eval_end=eval_end,
+                )
+            )
+        except ValueError as exc:
             raise ValueError(
                 f"Validation fold starting {eval_start.date()} has no training "
                 "data. Reduce n_splits, duration_weeks, or step_weeks."
-            )
-        folds.append(
-            DataSplit(
-                label=f"fold_{n_splits - reverse_index}",
-                train=train,
-                evaluation=evaluation,
-                eval_start=eval_start,
-                eval_end=eval_end,
-            )
-        )
+            ) from exc
 
     # Order chronologically so fold_1 is the earliest window.
     folds.reverse()
 
-    test_split = DataSplit(
+    test_split = _build_split(
+        data,
+        date_column,
         label="test",
-        train=data.loc[data[date_column] < test_start_ts],
-        evaluation=data.loc[
-            (data[date_column] >= test_start_ts) & (data[date_column] <= test_end_ts)
-        ],
         eval_start=test_start_ts,
         eval_end=test_end_ts,
+        is_test=True,
+    )
+
+    return folds, test_split
+
+
+def generate_monthly_splits(
+    dataframe: pd.DataFrame,
+    n_splits: int = 3,
+    date_column: str = DATE_COLUMN,
+) -> tuple[list[DataSplit], DataSplit]:
+    """Build calendar-month validation folds plus a monthly test split.
+
+    The test window is the last complete calendar month present in
+    ``dataframe``. Each validation fold is one prior calendar month: the most
+    recent fold is the month immediately before test, and earlier folds walk
+    back one month at a time for ``n_splits`` months. Training always uses an
+    expanding window (all rows strictly before the evaluation month).
+
+    Worked example (data ending ``2026-04-04``, ``n_splits=3``): test is March
+    2026; validation folds are December 2025, January 2026, and February 2026.
+
+    Args:
+        dataframe: Time-sorted data with a datetime ``date_column``.
+        n_splits: Number of monthly validation folds to generate.
+        date_column: Name of the datetime column.
+
+    Returns:
+        A tuple ``(validation_folds, test_split)``. ``validation_folds`` is
+        ordered chronologically (earliest month first as ``fold_1``).
+
+    Raises:
+        ValueError: If ``n_splits`` is non-positive, the dataframe has no
+            dates, or the earliest fold has no training data.
+    """
+    if n_splits <= 0:
+        raise ValueError("n_splits must be positive.")
+
+    data = dataframe.sort_values(date_column).copy()
+    if data.empty:
+        raise ValueError("Cannot build monthly splits from an empty dataframe.")
+
+    test_start, test_end = _last_complete_month_bounds(data[date_column].max())
+
+    folds: list[DataSplit] = []
+    for reverse_index in range(n_splits):
+        # reverse_index=0 → month immediately before test (most recent fold).
+        eval_start = (test_start - pd.DateOffset(months=reverse_index + 1)).normalize()
+        eval_start, eval_end = _month_bounds(eval_start)
+        try:
+            folds.append(
+                _build_split(
+                    data,
+                    date_column,
+                    label=f"fold_{n_splits - reverse_index}",
+                    eval_start=eval_start,
+                    eval_end=eval_end,
+                )
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"Validation fold for {eval_start.strftime('%Y-%m')} has no "
+                "training data. Reduce n_splits."
+            ) from exc
+
+    folds.reverse()
+
+    test_split = _build_split(
+        data,
+        date_column,
+        label="test",
+        eval_start=test_start,
+        eval_end=test_end,
         is_test=True,
     )
 
