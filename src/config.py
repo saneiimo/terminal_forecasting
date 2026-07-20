@@ -17,6 +17,11 @@ IS_MISSING_COLUMN = "is_missing"
 # Column holding model predictions written back onto the working dataframe.
 FORECAST_VOLUME_COLUMN = "forecast_volume"
 
+# Optional prediction-interval bounds written when the pipeline is asked for
+# uncertainty and the model supports it.
+FORECAST_LOWER_COLUMN = "forecast_lower"
+FORECAST_UPPER_COLUMN = "forecast_upper"
+
 # Fixed final test window (inclusive on both ends). Held out from every fold.
 TEST_START = "2026-03-08"
 TEST_END = "2026-04-04"
@@ -53,29 +58,29 @@ VIZ_TITLE_FONT_FAMILY = "Cormorant Garamond"
 VIZ_BODY_FONT_FAMILY = "Barlow"
 
 # Font sizes in points (matplotlib) / pixels (plotly layout fonts).
-VIZ_FONT_SIZE_TITLE = 16
-VIZ_FONT_SIZE_SUBTITLE = 13
-VIZ_FONT_SIZE_AXIS_TITLE = 11
-VIZ_FONT_SIZE_TICK = 10
-VIZ_FONT_SIZE_LEGEND = 10
-VIZ_FONT_SIZE_ANNOTATION = 9
+VIZ_FONT_SIZE_TITLE = 22
+VIZ_FONT_SIZE_SUBTITLE = 19
+VIZ_FONT_SIZE_AXIS_TITLE = 16
+VIZ_FONT_SIZE_TICK = 11
+VIZ_FONT_SIZE_LEGEND = 11
+VIZ_FONT_SIZE_ANNOTATION = 10
 
 # Named roles in a shared, low-saturation palette. Prefer these keys over
 # hard-coded hex values so every chart stays consistent.
 VIZ_COLORS = {
-    "primary": "#2F4A6A",       # deep slate blue — main series / bars
-    "secondary": "#C47B5B",     # terracotta — secondary series / weekends
-    "tertiary": "#5B8A8A",      # muted teal — third series / accents
-    "quaternary": "#7A6B8A",    # dusty mauve — fourth category
-    "quinary": "#C4A35A",       # warm gold — fifth category / highlights
-    "senary": "#6B8F71",        # sage — sixth category / medians
-    "alert": "#B85C5C",         # muted red — missing / spikes / warnings
-    "neutral": "#6B7280",       # mid gray — baselines / connecting lines
-    "muted": "#A8A29E",         # light warm gray — background series
-    "grid": "#E5E2DC",          # faint grid / monday guides
-    "background": "#FAFAF8",    # figure / axes face
-    "text": "#2C2C2C",          # primary text
-    "spine": "#B0AFA8",         # axis spines
+    "primary": "#2F4A6A",  # deep slate blue — main series / bars
+    "secondary": "#C47B5B",  # terracotta — secondary series / weekends
+    "tertiary": "#5B8A8A",  # muted teal — third series / accents
+    "quaternary": "#7A6B8A",  # dusty mauve — fourth category
+    "quinary": "#C4A35A",  # warm gold — fifth category / highlights
+    "senary": "#6B8F71",  # sage — sixth category / medians
+    "alert": "#B85C5C",  # muted red — missing / spikes / warnings
+    "neutral": "#6B7280",  # mid gray — baselines / connecting lines
+    "muted": "#A8A29E",  # light warm gray — background series
+    "grid": "#E5E2DC",  # faint grid / monday guides
+    "background": "#FAFAF8",  # figure / axes face
+    "text": "#2C2C2C",  # primary text
+    "spine": "#B0AFA8",  # axis spines
 }
 
 # Ordered categorical palette (cycles for multi-series charts).
