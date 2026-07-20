@@ -237,7 +237,7 @@ def plot_terminal_actuals_over_time(
         figure.update_layout(
             title={
                 "text": (
-                    f"Terminal {terminal} — Actual volume "
+                    f"Location {terminal} — Actual volume "
                     f"({day_type.capitalize()}s, {missing_label})"
                 ),
                 "x": 0.01,
