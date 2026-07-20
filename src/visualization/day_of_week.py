@@ -2,6 +2,7 @@
 
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.colors import Normalize
 
 from ..config import VIZ_CMAP_DIVERGING, VIZ_COLORS, VIZ_FONT_SIZE_ANNOTATION
 from .style import (
@@ -14,6 +15,8 @@ from .style import (
 )
 
 _WEEKDAY_COLUMNS = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+# Switch annotation text to white when cell luminance falls below this.
+_DARK_CELL_LUMINANCE = 0.45
 
 
 def plot_day_of_week_heatmap(
@@ -24,14 +27,18 @@ def plot_day_of_week_heatmap(
     cmap: str | None = None,
     value_format: str = "{:,.0f}",
 ) -> None:
-    """Heatmap of a day-of-week summary table (rows=terminal, cols=weekday).
+    """Heatmap of a day-of-week summary table (rows=location, cols=weekday).
+
+    Locations are drawn with the highest ID at the top and the lowest at the
+    bottom. Cell annotations switch to white on dark fills so values stay
+    readable at both ends of the diverging colormap.
 
     Args:
         table: A summary table like ``average_volume`` or
             ``coefficient_of_variation`` from ``summarize_volume_by_day_of_week``.
         title: Plot title.
         normalize_by_row: If True, color intensity encodes each cell's percent
-            difference from that *row's own* mean (so color shows a terminal's
+            difference from that *row's own* mean (so color shows a location's
             relative day-of-week pattern, not its absolute volume). If False,
             color intensity uses one shared scale across the whole grid, which
             is appropriate for already-normalized metrics like coefficient of
@@ -46,14 +53,15 @@ def plot_day_of_week_heatmap(
     if cmap is None:
         cmap = VIZ_CMAP_DIVERGING
 
-    plot_data = table[weekday_columns]
+    # Highest location ID at the top of the heatmap.
+    plot_data = table[weekday_columns].iloc[::-1]
 
     if normalize_by_row:
         row_mean = plot_data.mean(axis=1)
         color_values = plot_data.sub(row_mean, axis=0).div(row_mean, axis=0) * 100
         vmax = color_values.abs().to_numpy().max()
         vmin = -vmax
-        colorbar_label = "% difference from that terminal's own average"
+        colorbar_label = "% difference from that location's own average"
     else:
         color_values = plot_data
         vmin = plot_data.to_numpy().min()
@@ -68,19 +76,30 @@ def plot_day_of_week_heatmap(
     ax.set_xticks(range(len(weekday_columns)))
     ax.set_xticklabels(weekday_columns)
     ax.set_yticks(range(len(plot_data)))
-    ax.set_yticklabels([f"Terminal {terminal}" for terminal in plot_data.index])
+    ax.set_yticklabels([str(location) for location in plot_data.index])
+    ax.set_ylabel("Location")
 
-    for row_index, terminal in enumerate(plot_data.index):
+    colormap = plt.get_cmap(cmap)
+    normalize = Normalize(vmin=vmin, vmax=vmax)
+
+    for row_index, location in enumerate(plot_data.index):
         for col_index, day in enumerate(weekday_columns):
+            cell_color_value = float(color_values.loc[location, day])
+            red, green, blue, _alpha = colormap(normalize(cell_color_value))
+            # Relative luminance (sRGB) — white text on dark cells.
+            luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+            text_color = (
+                "white" if luminance < _DARK_CELL_LUMINANCE else VIZ_COLORS["text"]
+            )
             ax.text(
                 col_index,
                 row_index,
-                value_format.format(plot_data.loc[terminal, day]),
+                value_format.format(plot_data.loc[location, day]),
                 ha="center",
                 va="center",
                 **annotation_kwargs(
                     fontsize=VIZ_FONT_SIZE_ANNOTATION,
-                    color=VIZ_COLORS["text"],
+                    color=text_color,
                 ),
             )
 
