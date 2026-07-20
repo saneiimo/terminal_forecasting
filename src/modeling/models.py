@@ -11,12 +11,48 @@ from statsmodels.tsa.statespace.sarimax import SARIMAX
 from ..config import (
     ACTUAL_VOLUME_COLUMN,
     DATE_COLUMN,
+    FORECAST_LOWER_COLUMN,
+    FORECAST_UPPER_COLUMN,
     LOCATION_COLUMN,
     SEASONAL_PERIOD_DAYS,
 )
+from ..date_features import add_date_features
 
-# Column name used for model output in the long-format forecast frame.
+# Column names used for model output in the long-format forecast frame.
 FORECAST_COLUMN = "forecast"
+LOWER_COLUMN = FORECAST_LOWER_COLUMN
+UPPER_COLUMN = FORECAST_UPPER_COLUMN
+
+
+def _clip_nonnegative_interval(
+    predicted: float, lower: float, upper: float
+) -> tuple[float, float, float]:
+    """Clip point and interval forecasts to the non-negative volume domain."""
+    predicted = max(0.0, float(predicted))
+    lower = max(0.0, float(lower))
+    upper = max(0.0, float(upper))
+    if lower > upper:
+        lower, upper = upper, lower
+    predicted = min(max(predicted, lower), upper)
+    return predicted, lower, upper
+
+# Default exogenous regressors for ``SARIMAXModel``: calendar / holiday
+# indicators produced by ``add_date_features``. Weekly seasonality is already
+# handled by the seasonal ARIMA terms when ``s=7``, so day-of-week dummies are
+# left out of the default set.
+DEFAULT_SARIMAX_EXOG_COLUMNS = (
+    "is_nationwide_hol",
+    "is_shifted_nationwide",
+    "is_obs_nationwide",
+    "is_fed_hol",
+    "is_shifted_fed",
+    "is_obs_fed",
+    "is_obs_prov",
+    "is_weekend",
+    "days_to_nationwide_hol",
+    "days_to_fed_hol",
+    "days_to_prov_hol",
+)
 
 
 class ForecastModel(ABC):
@@ -25,7 +61,17 @@ class ForecastModel(ABC):
     Splitting ``fit`` from ``predict`` keeps the pipeline model-agnostic: it
     can train any subclass on a training frame and request forecasts for an
     arbitrary set of future dates without knowing the model internals.
+
+    Every concrete model sets a plain ``name`` attribute such as ``"SARIMA"``
+    or ``"ETS"`` (used by ``PipelineResult`` and comparison plots). Pass
+    ``name=...`` to any constructor to override the default label.
+
+    Models that can emit prediction intervals set ``supports_uncertainty`` to
+    True and honor ``alpha`` in ``predict`` (``alpha=0.1`` -> 90% interval).
     """
+
+    name: str
+    supports_uncertainty: bool = False
 
     @abstractmethod
     def fit(self, train: pd.DataFrame) -> "ForecastModel":
@@ -36,6 +82,7 @@ class ForecastModel(ABC):
         self,
         history: pd.DataFrame,
         horizon_dates: pd.DatetimeIndex,
+        alpha: float | None = None,
     ) -> pd.DataFrame:
         """Forecast every terminal for each date in ``horizon_dates``.
 
@@ -43,10 +90,15 @@ class ForecastModel(ABC):
             history: Observed rows available before the horizon, used to seed
                 lag-based forecasts.
             horizon_dates: Sorted future dates to forecast.
+            alpha: If provided and the model supports uncertainty, also return
+                ``forecast_lower`` / ``forecast_upper`` for a ``(1 - alpha)``
+                prediction interval. Ignored when the model does not support
+                uncertainty.
 
         Returns:
             Long-format data with ``date``, ``location``, and ``forecast``
-            columns, one row per terminal-date in the horizon.
+            columns, one row per terminal-date in the horizon. Interval
+            columns are included only when ``alpha`` is set and supported.
         """
 
 
@@ -61,8 +113,13 @@ class SeasonalNaiveModel(ForecastModel):
     measured in calendar days.
     """
 
-    def __init__(self, period_days: int = SEASONAL_PERIOD_DAYS) -> None:
+    def __init__(
+        self,
+        period_days: int = SEASONAL_PERIOD_DAYS,
+        name: str | None = None,
+    ) -> None:
         self.period_days = period_days
+        self.name = name or "Seasonal Naive"
         # Seasonal naive is memoryless beyond the supplied history, so fit is a
         # no-op; the attribute records the training frame for API symmetry.
         self._is_fitted = False
@@ -76,8 +133,13 @@ class SeasonalNaiveModel(ForecastModel):
         self,
         history: pd.DataFrame,
         horizon_dates: pd.DatetimeIndex,
+        alpha: float | None = None,
     ) -> pd.DataFrame:
-        """Recursively forecast each terminal across the horizon."""
+        """Recursively forecast each terminal across the horizon.
+
+        ``alpha`` is accepted for API compatibility but ignored: seasonal
+        naive does not support prediction intervals.
+        """
         lag = pd.Timedelta(days=self.period_days)
         horizon_sorted = pd.DatetimeIndex(sorted(pd.unique(horizon_dates)))
 
@@ -107,26 +169,32 @@ class SeasonalNaiveModel(ForecastModel):
 
 
 class SARIMAModel(ForecastModel):
-    """Seasonal ARIMA forecaster: fits one SARIMAX model per terminal.
+    """Seasonal ARIMA forecaster: fits one statsmodels SARIMAX per terminal.
 
-    Order notation follows the usual SARIMA(p, d, q)(P, D, Q)s convention,
-    where ``s`` is the seasonal period in observations (7 for "same weekday
-    last week" when the data is daily). Defaults are ``p=1, d=0, q=1, P=1,
-    D=0, Q=1, s=7``; pass any of these as keyword arguments to override.
+    This class is pure SARIMA (no exogenous regressors). For holiday / calendar
+    covariates use ``SARIMAXModel`` instead. Order notation follows the usual
+    SARIMA(p, d, q)(P, D, Q)s convention, where ``s`` is the seasonal period in
+    observations (7 for "same weekday last week" when the data is daily).
+    Defaults are ``p=1, d=0, q=1, P=1, D=0, Q=1, s=7``; pass any of these as
+    keyword arguments to override.
 
-    ``fit`` trains an independent ``SARIMAX`` model per terminal so each
-    terminal gets its own parameters. ``predict`` relies on each fitted
-    model's own recursive multi-step forecast rather than the ``history``
-    argument, so it assumes ``horizon_dates`` is the contiguous continuation
-    of the series each model was fit on -- exactly how the pipeline builds
-    validation, test, and future-horizon windows.
+    ``fit`` trains an independent model per terminal so each terminal gets its
+    own parameters. ``predict`` relies on each fitted model's own recursive
+    multi-step forecast rather than the ``history`` argument, so it assumes
+    ``horizon_dates`` is the contiguous continuation of the series each model
+    was fit on -- exactly how the pipeline builds validation, test, and
+    future-horizon windows.
 
     By default every terminal shares the same ``(p, d, q)(P, D, Q, s)``
     order. Pass ``orders_by_terminal`` (for example, the output of
     ``select_sarima_orders`` in ``order_selection.py``) to give each terminal
     its own order instead -- terminals missing from that mapping fall back
     to the shared defaults above.
+
+    Supports prediction intervals via ``predict(..., alpha=...)``.
     """
+
+    supports_uncertainty: bool = True
 
     def __init__(
         self,
@@ -140,6 +208,7 @@ class SARIMAModel(ForecastModel):
         orders_by_terminal: dict[str, dict] | None = None,
         enforce_stationarity: bool = False,
         enforce_invertibility: bool = False,
+        name: str | None = None,
         **sarimax_kwargs,
     ) -> None:
         self.p = p
@@ -157,6 +226,7 @@ class SARIMAModel(ForecastModel):
         self.sarimax_kwargs = sarimax_kwargs
         # One fitted results object per terminal, populated by `fit`.
         self._results_by_terminal: dict[str, object] = {}
+        self.name = name or "SARIMA"
 
     def _order_for_terminal(self, terminal: str) -> tuple[tuple, tuple]:
         """Return the ``(order, seasonal_order)`` pair to use for ``terminal``.
@@ -198,31 +268,229 @@ class SARIMAModel(ForecastModel):
         self,
         history: pd.DataFrame,
         horizon_dates: pd.DatetimeIndex,
+        alpha: float | None = None,
     ) -> pd.DataFrame:
         """Forecast every fitted terminal across the horizon.
 
         Each terminal's model produces one multi-step forecast covering
         ``len(horizon_dates)`` steps immediately following its training data,
         which is then paired positionally with the sorted horizon dates.
-        Negative predictions are clipped to zero since volume cannot be
-        negative.
+        Negative predictions (and interval bounds) are clipped to zero since
+        volume cannot be negative. When ``alpha`` is set, also returns
+        ``forecast_lower`` / ``forecast_upper`` for a ``(1 - alpha)``
+        prediction interval.
         """
         horizon_sorted = pd.DatetimeIndex(sorted(pd.unique(horizon_dates)))
         n_steps = len(horizon_sorted)
+        include_intervals = alpha is not None
 
         forecasts: list[dict] = []
         for terminal, results in self._results_by_terminal.items():
-            predicted_mean = np.asarray(results.get_forecast(steps=n_steps).predicted_mean)
-            for forecast_date, predicted in zip(horizon_sorted, predicted_mean):
-                forecasts.append(
-                    {
-                        DATE_COLUMN: forecast_date,
-                        LOCATION_COLUMN: terminal,
-                        FORECAST_COLUMN: max(0.0, float(predicted)),
-                    }
-                )
+            forecast = results.get_forecast(steps=n_steps)
+            predicted_mean = np.asarray(forecast.predicted_mean)
+            if include_intervals:
+                bounds = np.asarray(forecast.conf_int(alpha=alpha))
+            else:
+                bounds = None
+            for step_index, (forecast_date, predicted) in enumerate(
+                zip(horizon_sorted, predicted_mean)
+            ):
+                row = {
+                    DATE_COLUMN: forecast_date,
+                    LOCATION_COLUMN: terminal,
+                    FORECAST_COLUMN: max(0.0, float(predicted)),
+                }
+                if include_intervals:
+                    predicted_clip, lower, upper = _clip_nonnegative_interval(
+                        predicted, bounds[step_index, 0], bounds[step_index, 1]
+                    )
+                    row[FORECAST_COLUMN] = predicted_clip
+                    row[LOWER_COLUMN] = lower
+                    row[UPPER_COLUMN] = upper
+                forecasts.append(row)
 
-        return pd.DataFrame(forecasts, columns=[DATE_COLUMN, LOCATION_COLUMN, FORECAST_COLUMN])
+        columns = [DATE_COLUMN, LOCATION_COLUMN, FORECAST_COLUMN]
+        if include_intervals:
+            columns.extend([LOWER_COLUMN, UPPER_COLUMN])
+        return pd.DataFrame(forecasts, columns=columns)
+
+
+class SARIMAXModel(SARIMAModel):
+    """Seasonal ARIMA with exogenous regressors (SARIMAX) per terminal.
+
+    Same ``(p, d, q)(P, D, Q)s`` structure as ``SARIMAModel``, plus a linear
+    contribution from exogenous columns ``X_t``. By default those columns are
+    the holiday / weekend calendar features in ``DEFAULT_SARIMAX_EXOG_COLUMNS``
+    (from ``add_date_features``). Pass ``exog_columns`` to choose a different
+    subset.
+
+    On ``fit``, missing exogenous columns are built with ``add_date_features``
+    when possible. On ``predict``, exogenous values for the horizon are always
+    rebuilt from ``horizon_dates`` the same way, so validation, test, and the
+    future forecast window all receive known calendar regressors (including
+    dates with no observed volume yet).
+
+    Like ``SARIMAModel``, ``predict`` assumes ``horizon_dates`` is the
+    contiguous continuation of each terminal's training series. Pass
+    ``orders_by_terminal`` to use per-terminal ARIMA orders.
+
+    Supports prediction intervals via ``predict(..., alpha=...)``.
+    """
+
+    supports_uncertainty: bool = True
+
+    def __init__(
+        self,
+        exog_columns: tuple[str, ...] | list[str] | None = None,
+        p: int = 1,
+        d: int = 0,
+        q: int = 1,
+        P: int = 1,
+        D: int = 0,
+        Q: int = 1,
+        s: int = SEASONAL_PERIOD_DAYS,
+        orders_by_terminal: dict[str, dict] | None = None,
+        enforce_stationarity: bool = False,
+        enforce_invertibility: bool = False,
+        name: str | None = None,
+        **sarimax_kwargs,
+    ) -> None:
+        super().__init__(
+            p=p,
+            d=d,
+            q=q,
+            P=P,
+            D=D,
+            Q=Q,
+            s=s,
+            orders_by_terminal=orders_by_terminal,
+            enforce_stationarity=enforce_stationarity,
+            enforce_invertibility=enforce_invertibility,
+            name=None,
+            **sarimax_kwargs,
+        )
+        self.exog_columns = tuple(
+            DEFAULT_SARIMAX_EXOG_COLUMNS if exog_columns is None else exog_columns
+        )
+        if not self.exog_columns:
+            raise ValueError(
+                "exog_columns must contain at least one regressor. "
+                "Use SARIMAModel if you want a model without exogenous inputs."
+            )
+        self.name = name or "SARIMAX"
+
+    def _exog_matrix(
+        self,
+        dates: pd.Series | pd.DatetimeIndex,
+        source: pd.DataFrame | None = None,
+    ) -> pd.DataFrame:
+        """Build the exogenous design matrix aligned to ``dates``.
+
+        Prefer columns already present on ``source`` (same row order as
+        ``dates``). Otherwise construct them with ``add_date_features``.
+        """
+        date_index = pd.DatetimeIndex(pd.Series(dates).to_numpy())
+        if source is not None and set(self.exog_columns).issubset(source.columns):
+            exog = (
+                source.loc[:, list(self.exog_columns)]
+                .astype("float64")
+                .reset_index(drop=True)
+            )
+            if len(exog) != len(date_index):
+                raise ValueError(
+                    "Exogenous rows must align one-to-one with the endogenous "
+                    f"series length ({len(date_index)}), got {len(exog)}."
+                )
+            return exog
+
+        featured = add_date_features(pd.DataFrame({DATE_COLUMN: date_index}))
+        missing_columns = [column for column in self.exog_columns if column not in featured.columns]
+        if missing_columns:
+            raise ValueError(
+                "Cannot build SARIMAX exogenous regressors. Missing columns "
+                f"after add_date_features: {missing_columns}. Choose columns "
+                "produced by add_date_features, or ensure they are already "
+                "present on the training frame."
+            )
+        return (
+            featured.loc[:, list(self.exog_columns)]
+            .astype("float64")
+            .reset_index(drop=True)
+        )
+
+    def fit(self, train: pd.DataFrame) -> "SARIMAXModel":
+        """Fit an independent SARIMAX model (with exog) per terminal."""
+        self._results_by_terminal = {}
+        for terminal, terminal_history in train.groupby(LOCATION_COLUMN, sort=False):
+            ordered = terminal_history.sort_values(DATE_COLUMN)
+            series = ordered[ACTUAL_VOLUME_COLUMN].astype("float64").reset_index(drop=True)
+            exog = self._exog_matrix(ordered[DATE_COLUMN], source=ordered)
+            order, seasonal_order = self._order_for_terminal(terminal)
+            model = SARIMAX(
+                series,
+                exog=exog,
+                order=order,
+                seasonal_order=seasonal_order,
+                enforce_stationarity=self.enforce_stationarity,
+                enforce_invertibility=self.enforce_invertibility,
+                **self.sarimax_kwargs,
+            )
+            with warnings.catch_warnings():
+                # Convergence/specification warnings are expected for some
+                # terminal-parameter combinations; they don't invalidate fit.
+                warnings.simplefilter("ignore")
+                self._results_by_terminal[terminal] = model.fit(disp=False)
+        return self
+
+    def predict(
+        self,
+        history: pd.DataFrame,
+        horizon_dates: pd.DatetimeIndex,
+        alpha: float | None = None,
+    ) -> pd.DataFrame:
+        """Forecast every fitted terminal across the horizon with future exog.
+
+        Exogenous regressors for ``horizon_dates`` are rebuilt from the
+        calendar (via ``add_date_features``), then passed to each terminal's
+        ``get_forecast``. Negative predictions (and interval bounds) are
+        clipped to zero. When ``alpha`` is set, also returns
+        ``forecast_lower`` / ``forecast_upper`` for a ``(1 - alpha)``
+        prediction interval.
+        """
+        horizon_sorted = pd.DatetimeIndex(sorted(pd.unique(horizon_dates)))
+        n_steps = len(horizon_sorted)
+        exog_future = self._exog_matrix(horizon_sorted)
+        include_intervals = alpha is not None
+
+        forecasts: list[dict] = []
+        for terminal, results in self._results_by_terminal.items():
+            forecast = results.get_forecast(steps=n_steps, exog=exog_future)
+            predicted_mean = np.asarray(forecast.predicted_mean)
+            if include_intervals:
+                bounds = np.asarray(forecast.conf_int(alpha=alpha))
+            else:
+                bounds = None
+            for step_index, (forecast_date, predicted) in enumerate(
+                zip(horizon_sorted, predicted_mean)
+            ):
+                row = {
+                    DATE_COLUMN: forecast_date,
+                    LOCATION_COLUMN: terminal,
+                    FORECAST_COLUMN: max(0.0, float(predicted)),
+                }
+                if include_intervals:
+                    predicted_clip, lower, upper = _clip_nonnegative_interval(
+                        predicted, bounds[step_index, 0], bounds[step_index, 1]
+                    )
+                    row[FORECAST_COLUMN] = predicted_clip
+                    row[LOWER_COLUMN] = lower
+                    row[UPPER_COLUMN] = upper
+                forecasts.append(row)
+
+        columns = [DATE_COLUMN, LOCATION_COLUMN, FORECAST_COLUMN]
+        if include_intervals:
+            columns.extend([LOWER_COLUMN, UPPER_COLUMN])
+        return pd.DataFrame(forecasts, columns=columns)
 
 
 class ETSModel(ForecastModel):
@@ -260,7 +528,11 @@ class ETSModel(ForecastModel):
     ``history`` argument, so it assumes ``horizon_dates`` is the contiguous
     continuation of the series each model was fit on -- exactly how the
     pipeline builds validation, test, and future-horizon windows.
+
+    Supports prediction intervals via ``predict(..., alpha=...)``.
     """
+
+    supports_uncertainty: bool = True
 
     def __init__(
         self,
@@ -269,6 +541,7 @@ class ETSModel(ForecastModel):
         seasonal: str | None = "add",
         damped_trend: bool = False,
         seasonal_periods: int = SEASONAL_PERIOD_DAYS,
+        name: str | None = None,
         **ets_kwargs,
     ) -> None:
         self.error = error
@@ -279,6 +552,7 @@ class ETSModel(ForecastModel):
         self.ets_kwargs = ets_kwargs
         # One fitted results object per terminal, populated by `fit`.
         self._results_by_terminal: dict[str, object] = {}
+        self.name = name or "ETS"
 
     def fit(self, train: pd.DataFrame) -> "ETSModel":
         """Fit an independent ETS model per terminal in ``train``."""
@@ -323,28 +597,56 @@ class ETSModel(ForecastModel):
         self,
         history: pd.DataFrame,
         horizon_dates: pd.DatetimeIndex,
+        alpha: float | None = None,
     ) -> pd.DataFrame:
         """Forecast every fitted terminal across the horizon.
 
         Each terminal's model produces one multi-step forecast covering
         ``len(horizon_dates)`` steps immediately following its training data,
         which is then paired positionally with the sorted horizon dates.
-        Negative predictions are clipped to zero since volume cannot be
-        negative.
+        Negative predictions (and interval bounds) are clipped to zero since
+        volume cannot be negative. When ``alpha`` is set, also returns
+        ``forecast_lower`` / ``forecast_upper`` for a ``(1 - alpha)``
+        prediction interval.
         """
         horizon_sorted = pd.DatetimeIndex(sorted(pd.unique(horizon_dates)))
         n_steps = len(horizon_sorted)
+        include_intervals = alpha is not None
 
         forecasts: list[dict] = []
         for terminal, results in self._results_by_terminal.items():
-            predicted_mean = np.asarray(results.forecast(steps=n_steps))
-            for forecast_date, predicted in zip(horizon_sorted, predicted_mean):
-                forecasts.append(
-                    {
-                        DATE_COLUMN: forecast_date,
-                        LOCATION_COLUMN: terminal,
-                        FORECAST_COLUMN: max(0.0, float(predicted)),
-                    }
+            if include_intervals:
+                prediction = results.get_prediction(
+                    start=results.nobs,
+                    end=results.nobs + n_steps - 1,
                 )
+                summary = prediction.summary_frame(alpha=alpha)
+                predicted_mean = np.asarray(summary["mean"])
+                lower_bounds = np.asarray(summary["pi_lower"])
+                upper_bounds = np.asarray(summary["pi_upper"])
+            else:
+                predicted_mean = np.asarray(results.forecast(steps=n_steps))
+                lower_bounds = None
+                upper_bounds = None
 
-        return pd.DataFrame(forecasts, columns=[DATE_COLUMN, LOCATION_COLUMN, FORECAST_COLUMN])
+            for step_index, (forecast_date, predicted) in enumerate(
+                zip(horizon_sorted, predicted_mean)
+            ):
+                row = {
+                    DATE_COLUMN: forecast_date,
+                    LOCATION_COLUMN: terminal,
+                    FORECAST_COLUMN: max(0.0, float(predicted)),
+                }
+                if include_intervals:
+                    predicted_clip, lower, upper = _clip_nonnegative_interval(
+                        predicted, lower_bounds[step_index], upper_bounds[step_index]
+                    )
+                    row[FORECAST_COLUMN] = predicted_clip
+                    row[LOWER_COLUMN] = lower
+                    row[UPPER_COLUMN] = upper
+                forecasts.append(row)
+
+        columns = [DATE_COLUMN, LOCATION_COLUMN, FORECAST_COLUMN]
+        if include_intervals:
+            columns.extend([LOWER_COLUMN, UPPER_COLUMN])
+        return pd.DataFrame(forecasts, columns=columns)
