@@ -153,9 +153,9 @@ def plot_rolling_mean_actuals(
         difference_rolling = None
         if difference:
             difference_series = compute_difference(terminal_data)
-            difference_rolling = pd.Series(difference_series).rolling(
-                window, min_periods=1
-            ).mean()
+            difference_rolling = (
+                pd.Series(difference_series).rolling(window, min_periods=1).mean()
+            )
 
         series_by_terminal[terminal_id] = (dates, original_rolling, difference_rolling)
 
@@ -176,7 +176,9 @@ def plot_rolling_mean_actuals(
         for terminal_id, (original_color, difference_color) in zip(
             terminal_ids, color_pairs
         ):
-            dates, original_rolling, difference_rolling = series_by_terminal[terminal_id]
+            dates, original_rolling, difference_rolling = series_by_terminal[
+                terminal_id
+            ]
 
             if show_original:
                 ax.plot(
@@ -184,7 +186,7 @@ def plot_rolling_mean_actuals(
                     original_rolling,
                     color=original_color,
                     linewidth=1.5,
-                    label=f"Terminal {terminal_id} (actual)",
+                    label=f"Location {terminal_id} (actual)",
                 )
             if difference and show_difference:
                 difference_axis.plot(
@@ -192,16 +194,14 @@ def plot_rolling_mean_actuals(
                     difference_rolling,
                     color=difference_color,
                     linewidth=1.5,
-                    label=f"Terminal {terminal_id} (difference)",
+                    label=f"Location {terminal_id} (difference)",
                 )
 
         ax.set_xlabel("Date")
         if show_original:
             ax.set_ylabel("Rolling mean actual volume")
         if difference and show_difference:
-            difference_axis.set_ylabel(
-                f"Rolling mean of differenced volume ({method_label})"
-            )
+            difference_axis.set_ylabel(f"Rolling mean of ({method_label})")
 
         ax.grid(False)
         style_axes(ax)
@@ -240,7 +240,7 @@ def plot_rolling_mean_actuals(
             style_axes(
                 ax,
                 title=(
-                    f"Terminal {terminal_id} — {window}-day rolling mean of "
+                    f"Location {terminal_id} — {window}-day rolling mean of "
                     f"actual volume ({missing_label})"
                 ),
                 subtitle=True,
