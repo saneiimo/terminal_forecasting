@@ -139,10 +139,10 @@ def plot_terminal_volume_bands(
     x_positions = np.arange(len(terminals))
 
     holiday_filters = []
-    if not include_fed_holidays:
-        holiday_filters.append("excluding federal holidays")
-    if not include_provincial_holidays:
-        holiday_filters.append("excluding provincial/territorial holidays")
+    # if not include_fed_holidays:
+    #     holiday_filters.append("excluding federal holidays")
+    # if not include_provincial_holidays:
+    #     holiday_filters.append("excluding provincial/territorial holidays")
 
     subtitle = f" ({', '.join(holiday_filters)})" if holiday_filters else ""
 
@@ -166,12 +166,15 @@ def plot_terminal_volume_bands(
             label="Weekends",
             width=width,
         )
-
+        if std_multiplier > 0:
+            title_text = f"Average volume by location (mean ± {std_multiplier} SD)"
+        else:
+            title_text = f"Average volume by location"
         style_axes(
             ax,
-            title=f"Average volume by terminal (mean ± {std_multiplier} SD){subtitle}",
+            title=f"{title_text}{subtitle}",
         )
-        ax.set_xlabel("Terminal")
+        ax.set_xlabel("Location")
         ax.set_ylabel("Average actual volume")
         ax.set_xticks(x_positions, terminals)
         style_legend(ax)
@@ -188,12 +191,12 @@ def plot_terminal_volume_bands(
             style_axes(
                 ax,
                 title=(
-                    f"{day_label}: average volume by terminal "
+                    f"{day_label}: average volume by location "
                     f"(mean ± {std_multiplier} SD){subtitle}"
                 ),
                 subtitle=True,
             )
-            ax.set_xlabel("Terminal")
+            ax.set_xlabel("Location")
             ax.set_ylabel("Average actual volume")
             ax.set_xticks(x_positions, terminals)
             ax.grid(False)
