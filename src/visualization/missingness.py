@@ -74,7 +74,7 @@ def plot_missingness_heatmap(
 
     ax.set_xlim(dataframe["date"].min(), dataframe["date"].max())
     ax.set_yticks(range(len(terminals)))
-    ax.set_yticklabels([f"Terminal {terminal}" for terminal in terminals])
+    ax.set_yticklabels([f"{terminal}" for terminal in terminals])
 
     ax.xaxis.set_major_locator(mdates.MonthLocator(interval=3))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
@@ -87,11 +87,11 @@ def plot_missingness_heatmap(
     }[day_type]
     title = f"Missing observations — {day_type_label}"
     if include_nationwide_holidays:
-        title += ", including nationwide and shifted holidays"
+        title += ", including holidays"
 
     style_axes(ax, title=title)
     ax.set_xlabel("Date")
-    ax.set_ylabel("")
+    ax.set_ylabel("Location")
     ax.grid(False)
     ax.spines[["top", "right", "left"]].set_visible(False)
 
