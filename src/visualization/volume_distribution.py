@@ -7,7 +7,12 @@ import numpy as np
 import pandas as pd
 
 from ..config import VIZ_COLORS
-from .style import apply_visualization_style, style_axes, style_figure_title, style_legend
+from .style import (
+    apply_visualization_style,
+    style_axes,
+    style_figure_title,
+    style_legend,
+)
 
 
 def plot_terminal_volume_distribution(
@@ -203,7 +208,7 @@ def plot_terminal_volume_distribution(
 
         style_axes(
             axis,
-            title=f"Terminal {terminal_id} (n={len(terminal_data):,})",
+            title=f"Location {terminal_id} (n={len(terminal_data):,})",
             subtitle=True,
         )
         axis.set_xlabel(value_label)
@@ -215,12 +220,12 @@ def plot_terminal_volume_distribution(
         axis.remove()
 
     holiday_description = []
-    if not include_fed_holidays:
-        holiday_description.append("excluding federal holidays")
-    if not include_provincial_holidays:
-        holiday_description.append("excluding provincial/territorial holidays")
-    if not include_nationwide_holidays:
-        holiday_description.append("excluding nationwide holidays")
+    # if not include_fed_holidays:
+    #     holiday_description.append("excluding federal holidays")
+    # if not include_provincial_holidays:
+    #     holiday_description.append("excluding provincial/territorial holidays")
+    # if not include_nationwide_holidays:
+    #     holiday_description.append("excluding nationwide holidays")
 
     subtitle = f" ({', '.join(holiday_description)})" if holiday_description else ""
     normalized_label = ", standardized" if normalize else ""
