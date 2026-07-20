@@ -60,35 +60,48 @@ def add_date_features(
     holidays. Nationwide holiday flags cover New Year's Day, Good Friday,
     Canada Day, Labour Day, and Christmas Day.
 
+    Holiday flags follow a three-column contract for each family (nationwide,
+    federal, provincial):
+
+    - ``is_*_hol``: 1 only on the calendar holiday date (never the shifted
+      Monday).
+    - ``is_shifted_*``: 1 only on the Monday a weekend holiday is moved to.
+    - ``is_obs_*``: 1 on the day the holiday is actually observed -- the
+      calendar day when it falls on a weekday, or the shifted Monday when it
+      falls on a weekend. Equivalently:
+      ``is_obs_* == (is_*_hol on a weekday) OR is_shifted_*``.
+
     Added features, in the order they appear in the output:
         day_name: Day-of-week name.
         is_weekend: 1 for Saturday and Sunday.
         is_{DAY}: One-hot encoding of ``day_name`` (for example ``is_Mon``).
         dow: 0 (Mon)--6 (Sun) day-of-week index.
-        is_nationwide_hol: 1 for nationwide holidays, including the Monday a
-            weekend holiday is shifted to.
-        is_shifted_nationwide: 1 only for the Monday a weekend nationwide
-            holiday shifted to (a subset of ``is_nationwide_hol``).
-        days_to_closest_holiday: Absolute day distance to the nearest
-            nationwide holiday (0 if the date itself is one).
+        is_nationwide_hol: 1 on the calendar nationwide holiday date only.
+        is_shifted_nationwide: 1 on the Monday a weekend nationwide holiday
+            is shifted to.
+        is_obs_nationwide: 1 on the day the nationwide holiday is observed.
+        days_to_nationwide_hol: Signed day distance to the nearest
+            *observed* nationwide holiday (``+N`` before, ``-N`` after, 0 on
+            the observed day). Equidistant ties prefer the upcoming holiday.
         is_first_week_of_month, is_last_week_of_month: 1 if the date falls in
             the first/last 7 days of its month.
         dow_sin, dow_cos: Cyclical encoding of day of week.
         woy_sin, woy_cos: Cyclical encoding of ISO week of year.
         month_sin, month_cos: Cyclical encoding of month of year.
-        is_fed_hol: 1 for Canadian federal (government) holidays.
-        is_shifted_fed: 1 only for the Monday a weekend federal holiday
-            shifted to (a subset of ``is_fed_hol`` -- the ``holidays``
-            package already folds this shift into ``is_fed_hol`` itself, so
-            this column just isolates that subset).
-        is_{PROV}_hol: Provincial/territorial holiday flag for each province.
+        is_fed_hol: 1 on the calendar federal (government) holiday date only.
+        is_shifted_fed: 1 on the Monday a weekend federal holiday is shifted
+            to.
+        is_obs_fed: 1 on the day the federal holiday is observed.
+        days_to_fed_hol: Signed day distance to the nearest observed federal
+            holiday (same sign convention as ``days_to_nationwide_hol``).
+        is_{PROV}_hol: Provincial/territorial calendar-day holiday flag for
+            each province (``observed=False``).
         is_shifted_prov: 1 if any province's holiday falls on a weekend and
-            this date is the following Monday it shifts to. Unlike the
-            federal calendar, the ``holidays`` package does not consistently
-            auto-shift provincial holidays (for example, Quebec's
-            Saint-Jean-Baptiste Day is not shifted even when it falls on a
-            Saturday), so this flag is computed explicitly here and is
-            **not** already folded into the ``is_{PROV}_hol`` columns above.
+            this date is the following Monday it shifts to.
+        is_obs_prov: 1 if any province observes a holiday on this date
+            (weekday calendar day or shifted Monday).
+        days_to_prov_hol: Signed day distance to the nearest observed
+            provincial holiday (pooled across provinces).
 
     Args:
         dataframe: Data containing a parsed date column, such as the output of
@@ -144,19 +157,38 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
     # Build calendars only for years that exist in the data.
     years = date_series.dt.year.unique().tolist()
     date_values = date_series.dt.date
-    federal_calendar = holidays.CA(years=years, categories="government")
-    features["is_fed_hol"] = date_values.isin(federal_calendar).astype("int8")
-    features["is_shifted_fed"] = date_values.isin(
-        _build_federal_shifted_holidays(years)
-    ).astype("int8")
 
-    nationwide_holidays, shifted_nationwide_holidays = _build_nationwide_holidays(years)
-    features["is_nationwide_hol"] = date_values.isin(nationwide_holidays).astype("int8")
+    # Federal: calendar-day only (observed=False); shifted Mondays separate.
+    federal_calendar_dates = set(
+        holidays.CA(years=years, categories="government", observed=False)
+    )
+    federal_shifted_dates = _build_federal_shifted_holidays(years)
+    federal_observed_dates = _observed_holiday_dates(
+        federal_calendar_dates, federal_shifted_dates
+    )
+    features["is_fed_hol"] = date_values.isin(federal_calendar_dates).astype("int8")
+    features["is_shifted_fed"] = date_values.isin(federal_shifted_dates).astype("int8")
+    features["is_obs_fed"] = date_values.isin(federal_observed_dates).astype("int8")
+    features["days_to_fed_hol"] = _signed_days_to_closest_holiday(
+        date_series, federal_observed_dates
+    )
+
+    (
+        nationwide_calendar_dates,
+        nationwide_shifted_dates,
+        nationwide_observed_dates,
+    ) = _build_nationwide_holidays(years)
+    features["is_nationwide_hol"] = date_values.isin(nationwide_calendar_dates).astype(
+        "int8"
+    )
     features["is_shifted_nationwide"] = date_values.isin(
-        shifted_nationwide_holidays
+        nationwide_shifted_dates
     ).astype("int8")
-    features["days_to_closest_holiday"] = _days_to_closest_holiday(
-        date_series, nationwide_holidays
+    features["is_obs_nationwide"] = date_values.isin(nationwide_observed_dates).astype(
+        "int8"
+    )
+    features["days_to_nationwide_hol"] = _signed_days_to_closest_holiday(
+        date_series, nationwide_observed_dates
     )
 
     for day_number, day_name in enumerate(_DAY_NAMES):
@@ -165,15 +197,27 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
         )
 
     province_codes = list(PROV_NAME_TO_CODE.values())
+    provincial_calendar_dates: set[date] = set()
     for province_code in province_codes:
-        provincial_calendar = holidays.CA(subdiv=province_code, years=years)
+        provincial_calendar = holidays.CA(
+            subdiv=province_code, years=years, observed=False
+        )
+        provincial_calendar_dates.update(provincial_calendar.keys())
         features[f"is_{province_code}_hol"] = date_values.isin(
             provincial_calendar
         ).astype("int8")
 
-    features["is_shifted_prov"] = date_values.isin(
-        _build_provincial_shifted_holidays(years, province_codes)
-    ).astype("int8")
+    provincial_shifted_dates = _build_provincial_shifted_holidays(years, province_codes)
+    provincial_observed_dates = _observed_holiday_dates(
+        provincial_calendar_dates, provincial_shifted_dates
+    )
+    features["is_shifted_prov"] = date_values.isin(provincial_shifted_dates).astype(
+        "int8"
+    )
+    features["is_obs_prov"] = date_values.isin(provincial_observed_dates).astype("int8")
+    features["days_to_prov_hol"] = _signed_days_to_closest_holiday(
+        date_series, provincial_observed_dates
+    )
 
     day_of_month = date_series.dt.day
     days_in_month = date_series.dt.days_in_month
@@ -208,7 +252,8 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
         "is_weekend",
         "is_nationwide_hol",
         "is_shifted_nationwide",
-        "days_to_closest_holiday",
+        "is_obs_nationwide",
+        "days_to_nationwide_hol",
         "is_first_week_of_month",
         "is_last_week_of_month",
         "dow_sin",
@@ -221,8 +266,12 @@ def _build_date_features(dates: pd.DataFrame, date_column: str) -> pd.DataFrame:
         "dow",
         "is_fed_hol",
         "is_shifted_fed",
+        "is_obs_fed",
+        "days_to_fed_hol",
         *provincial_holiday_columns,
         "is_shifted_prov",
+        "is_obs_prov",
+        "days_to_prov_hol",
     ]
     return features[column_order]
 
@@ -252,6 +301,18 @@ def _shift_weekend_to_monday(holiday_date: date) -> date | None:
     return holiday_date + timedelta(days=7 - holiday_date.weekday())
 
 
+def _observed_holiday_dates(
+    calendar_dates: set[date], shifted_dates: set[date]
+) -> set[date]:
+    """Return dates on which holidays are actually observed.
+
+    Weekday calendar holidays are observed on themselves; weekend calendar
+    holidays are observed on their shifted Monday (``shifted_dates``).
+    """
+    weekday_calendar = {d for d in calendar_dates if d.weekday() < 5}
+    return weekday_calendar | shifted_dates
+
+
 def get_nationwide_holiday_calendar(years: list[int]) -> dict[date, str]:
     """Return nationwide holiday dates mapped to their holiday name.
 
@@ -259,9 +320,8 @@ def get_nationwide_holiday_calendar(years: list[int]) -> dict[date, str]:
     rule is explicit: when a nationwide holiday falls on Saturday or Sunday,
     the following Monday is also included in the mapping under the same
     holiday name, representing the shifted observance. This is the single
-    source of truth for nationwide holiday naming, reused by
-    ``add_date_features`` and by report utilities (see
-    ``src/reporting/volume_summary.py``) that need the holiday name rather
+    source of truth for nationwide holiday naming, reused by report utilities
+    (see ``src/reporting/volume_summary.py``) that need the holiday name rather
     than just a boolean flag.
 
     Args:
@@ -289,36 +349,37 @@ def get_nationwide_holiday_calendar(years: list[int]) -> dict[date, str]:
 
 def _build_nationwide_holidays(
     years: list[int],
-) -> tuple[set, set]:
-    """Return nationwide holiday dates and their Monday observation dates.
+) -> tuple[set[date], set[date], set[date]]:
+    """Return nationwide calendar, shifted, and observed holiday date sets.
 
-    When a nationwide holiday falls on Saturday or Sunday, the next Monday is
-    also treated as a holiday and marked as shifted.
+    ``calendar_dates`` are the unobserved calendar holiday days only.
+    ``shifted_dates`` are Mondays that weekend holidays move to.
+    ``observed_dates`` are the days the holiday is actually observed
+    (weekday calendar days union shifted Mondays).
     """
-    nationwide_holiday_calendar = get_nationwide_holiday_calendar(years)
-    original_holiday_dates = holidays.CA(years=years, observed=False)
+    canada_holidays = holidays.CA(years=years, observed=False)
+    calendar_dates: set[date] = set()
+    shifted_dates: set[date] = set()
 
-    nationwide_holidays = set(nationwide_holiday_calendar)
-    shifted_holidays = {
-        holiday_date
-        for holiday_date in nationwide_holidays
-        if holiday_date not in original_holiday_dates
-    }
+    for holiday_date, holiday_name in canada_holidays.items():
+        if holiday_name not in NATIONWIDE_HOLIDAY_NAMES:
+            continue
+        calendar_dates.add(holiday_date)
+        shifted_date = _shift_weekend_to_monday(holiday_date)
+        if shifted_date is not None:
+            shifted_dates.add(shifted_date)
 
-    return nationwide_holidays, shifted_holidays
+    observed_dates = _observed_holiday_dates(calendar_dates, shifted_dates)
+    return calendar_dates, shifted_dates, observed_dates
 
 
 def _build_federal_shifted_holidays(years: list[int]) -> set:
     """Return dates federal holidays are shifted to when they fall on a weekend.
 
-    The ``holidays`` package's "government" category already folds this
-    shift into its default (observed) calendar -- for example, Canada Day
-    2023 fell on a Saturday and the package already marks the following
-    Monday as "Canada Day (observed)". This function isolates just that
-    shifted subset (by diffing against the unobserved calendar) so it can be
-    exposed as its own ``is_shifted_fed`` column, using the same
-    ``_shift_weekend_to_monday`` rule as the nationwide and provincial
-    builders for consistency.
+    Built from the unobserved government calendar with the shared
+    ``_shift_weekend_to_monday`` rule, so ``is_shifted_fed`` is independent of
+    whether the ``holidays`` package folds observed Mondays into its default
+    calendar.
 
     Args:
         years: Calendar years to build holidays for.
@@ -371,20 +432,23 @@ def _build_provincial_shifted_holidays(
     return shifted_holidays
 
 
-def _days_to_closest_holiday(dates: pd.Series, holiday_dates: set) -> pd.Series:
-    """Return the absolute day distance from each date to its nearest holiday.
+def _signed_days_to_closest_holiday(
+    dates: pd.Series, holiday_dates: set
+) -> pd.Series:
+    """Return signed day distance from each date to its nearest holiday.
 
-    ``holiday_dates`` should include both original and Monday-shifted
-    nationwide holidays so proximity is measured against the days actually
-    observed as holidays. A date that is itself a holiday has a distance of
-    zero.
+    ``holiday_dates`` should be *observed* holiday dates (``is_obs_*``).
+    Positive values mean the nearest holiday is still ahead; negative values
+    mean it has already passed. A date that is itself an observed holiday has
+    distance zero. When the previous and next holidays are equidistant, the
+    upcoming (positive) holiday is preferred.
 
     Args:
         dates: Datetime series to measure distances for.
-        holiday_dates: Holiday dates to measure distance against.
+        holiday_dates: Observed holiday dates to measure distance against.
 
     Returns:
-        Series of non-negative day counts, aligned to ``dates.index``.
+        Series of signed day counts, aligned to ``dates.index``.
     """
     if not holiday_dates:
         return pd.Series(np.nan, index=dates.index)
@@ -392,19 +456,34 @@ def _days_to_closest_holiday(dates: pd.Series, holiday_dates: set) -> pd.Series:
     holiday_index = np.array(sorted(holiday_dates), dtype="datetime64[D]")
     row_values = dates.values.astype("datetime64[D]")
 
-    # The nearest holiday is either the first holiday at or after the date, or
-    # the holiday immediately before it.
     insert_at = np.searchsorted(holiday_index, row_values)
-    next_index = np.clip(insert_at, 0, len(holiday_index) - 1)
-    previous_index = np.clip(insert_at - 1, 0, len(holiday_index) - 1)
+    n_holidays = len(holiday_index)
 
-    distance_to_next = np.abs(holiday_index[next_index] - row_values).astype("int64")
-    distance_to_previous = np.abs(holiday_index[previous_index] - row_values).astype(
-        "int64"
-    )
+    has_next = insert_at < n_holidays
+    has_previous = insert_at > 0
 
-    return pd.Series(
-        np.minimum(distance_to_next, distance_to_previous),
-        index=dates.index,
-        dtype="int32",
-    )
+    # Placeholder distances far larger than any real gap so missing sides lose.
+    large = np.iinfo(np.int64).max // 4
+    distance_to_next = np.full(len(row_values), large, dtype="int64")
+    distance_to_previous = np.full(len(row_values), large, dtype="int64")
+
+    if has_next.any():
+        next_holidays = holiday_index[np.minimum(insert_at, n_holidays - 1)]
+        distance_to_next = np.where(
+            has_next,
+            (next_holidays - row_values).astype("int64"),
+            large,
+        )
+    if has_previous.any():
+        previous_holidays = holiday_index[np.maximum(insert_at - 1, 0)]
+        distance_to_previous = np.where(
+            has_previous,
+            (row_values - previous_holidays).astype("int64"),
+            large,
+        )
+
+    # Prefer upcoming when equidistant (distance_to_next <= distance_to_previous).
+    use_next = distance_to_next <= distance_to_previous
+    signed = np.where(use_next, distance_to_next, -distance_to_previous)
+
+    return pd.Series(signed, index=dates.index, dtype="int32")
